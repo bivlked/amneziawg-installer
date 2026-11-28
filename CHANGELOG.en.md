@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [6.4.0] - 2026-11-28
+
+**v6.4.0** - `manage expiry` extends and changes a client's expiry without new keys; `check --json` reports the script versions; `--expires` takes only a well-formed number.
+
 ### Added
 
 - `manage expiry <name> [set <duration>|extend <duration>|clear]` changes the expiry of an existing client ([#250](https://github.com/bivlked/amneziawg-installer/issues/250)). Before, the expiry was set only at `add`, and renewing a subscription took `remove` and `add` with a new key pair, that is, importing the config again. Now the keys, the peer and the `.conf` stay the same. `set` sets the expiry from now, `extend` adds to the current one (an expired client the cron job has not removed yet is extended from now), `clear` makes the client permanent, and without an action the command shows the expiry. `--json` is supported. An extension is not lost even if the cron job removes the expired client in the same second: the stamp is written under the config lock, and the cron job checks it once more before the removal.
@@ -2442,7 +2446,8 @@ Major security and reliability update after several consecutive code audits. The
 - Diagnostic report (`--diagnostic`).
 - Full uninstall (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.13...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...HEAD
+[6.4.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.13...v6.4.0
 [6.3.13]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.12...v6.3.13
 [6.3.12]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.11...v6.3.12
 [6.3.11]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.10...v6.3.11

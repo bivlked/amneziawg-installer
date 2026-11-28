@@ -12,6 +12,10 @@
 
 ## [Unreleased]
 
+## [6.4.0] - 2026-11-28
+
+**v6.4.0** - `manage expiry` продлевает и меняет срок клиента без новых ключей; `check --json` отдаёт версии скриптов; `--expires` принимает только корректное число.
+
 ### Добавлено
 
 - `manage expiry <имя> [set <срок>|extend <срок>|clear]` меняет срок действия существующего клиента ([#250](https://github.com/bivlked/amneziawg-installer/issues/250)). Раньше срок задавался только при `add`, и продлить подписку можно было лишь через `remove` и `add` с новой парой ключей, то есть с повторным импортом конфига. Теперь ключи, peer и `.conf` остаются прежними. `set` задаёт срок от текущего момента, `extend` прибавляет к текущему (истёкший, но ещё не удалённый клиент продлевается от текущего момента), `clear` делает клиента бессрочным, без действия команда показывает срок. Есть `--json`. Продление не теряется, даже если крон в ту же секунду удаляет истёкшего клиента: метка пишется под блокировкой конфига, и крон сверяет её ещё раз перед удалением.
@@ -2442,7 +2446,8 @@ Hardening-фиксы надёжности и безопасности по ре�
 - Диагностический отчет (`--diagnostic`).
 - Полная деинсталляция (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.13...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...HEAD
+[6.4.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.13...v6.4.0
 [6.3.13]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.12...v6.3.13
 [6.3.12]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.11...v6.3.12
 [6.3.11]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.10...v6.3.11
