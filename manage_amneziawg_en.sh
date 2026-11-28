@@ -4740,6 +4740,15 @@ client_expiry_cmd() {
         clear) new="" ;;
     esac
     if [[ "$action" == set || "$action" == extend ]]; then
+        # The result is at most 15 digits, as list_clients and the cron job
+        # require: extend from an already long stamp would otherwise write a
+        # value they reject.
+        if (( ${#new} > 15 )); then
+            exec {lock_fd}>&-
+            _JSON_ERR="expiry too long"
+            log_error "The expiry of client '$name' after $action exceeds 15 digits - neither list nor the cron job would accept such a stamp."
+            return 1
+        fi
         # mv would take a directory (or a link to one) in place of the stamp as
         # the target and put the file inside it, reporting success, while the
         # cron job skips directories.

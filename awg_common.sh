@@ -6926,7 +6926,7 @@ check_expired_clients() {
                 case "$_cl_rc" in
                     0) log "Клиент '$name': peer отсутствует в конфиге - зачищены осиротевшие артефакты и expiry-метка." ;;
                     2) log "Клиент '$name' снова есть в конфиге - артефакты и срок не трогаю." ;;
-                    *) log_warn "Клиент '$name': блокировка конфига занята, зачистка осиротевших артефактов отложена." ;;
+                    *) log_warn "Клиент '$name': блокировка конфига занята или конфиг не читается, зачистка осиротевших артефактов отложена." ;;
                 esac
             else
                 local _rp_rc=0
@@ -6937,7 +6937,7 @@ check_expired_clients() {
                     case "$_cl_rc" in
                         0) log "Клиент '$name' удалён (истёк)." ;;
                         2) log "Клиент '$name' удалён (истёк), но тут же вернулся в конфиг - артефакты и срок не трогаю." ;;
-                        *) log_warn "Клиент '$name' удалён (истёк), но блокировка конфига занята: артефакты дочистит следующий запуск." ;;
+                        *) log_warn "Клиент '$name' удалён (истёк), но блокировка конфига занята или конфиг не читается: артефакты дочистит следующий запуск." ;;
                     esac
                     ((removed++))
                 elif (( _rp_rc == 3 )); then
@@ -7006,12 +7006,10 @@ CRONEOF
 remove_client_expiry() {
     local name="$1" _rce_fd=""
     if [[ "${2:-}" != locked ]]; then
-        exec {_rce_fd}>"${AWG_DIR}/.awg_config.lock" || _rce_fd=""
-        if [[ -n "$_rce_fd" ]] && ! flock -x -w 10 "$_rce_fd"; then
-            exec {_rce_fd}>&-
-            _rce_fd=""
+        if ! exec {_rce_fd}>"${AWG_DIR}/.awg_config.lock" || ! flock -x -w 10 "$_rce_fd"; then
+            [[ -n "$_rce_fd" ]] && exec {_rce_fd}>&-
             rm -f "$EXPIRY_DIR/$name" 2>/dev/null
-            log_warn "Блокировка конфига занята: метка срока '$name' снята, cron-задача expiry оставлена."
+            log_warn "Блокировка конфига не получена: метка срока '$name' снята, cron-задача expiry оставлена."
             return 0
         fi
     fi
@@ -7028,7 +7026,7 @@ remove_client_expiry() {
 # Зачистка клиента, которого уже нет в серверном конфиге (истёк или осиротел).
 # Под .awg_config.lock с повторной проверкой: restore или add могли вернуть
 # клиента с тем же именем, и тогда его файлы и срок не трогаем.
-# 0 - зачищено, 1 - блокировка не получена, 2 - клиент снова в конфиге.
+# 0 - зачищено, 1 - блокировка не получена или конфиг не читается, 2 - клиент снова в конфиге.
 _expiry_cleanup_if_absent() {
     local name="$1" fd
     exec {fd}>"${AWG_DIR}/.awg_config.lock" || return 1
@@ -7036,9 +7034,12 @@ _expiry_cleanup_if_absent() {
         exec {fd}>&-
         return 1
     fi
-    if grep -qxF "#_Name = ${name}" "$SERVER_CONF_FILE" 2>/dev/null; then
+    local _g=0
+    grep -qxF "#_Name = ${name}" "$SERVER_CONF_FILE" 2>/dev/null || _g=$?
+    if (( _g != 1 )); then
         exec {fd}>&-
-        return 2
+        (( _g == 0 )) && return 2
+        return 1
     fi
     _remove_client_files "$name"
     remove_client_expiry "$name" locked

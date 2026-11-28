@@ -204,6 +204,12 @@ _bad_numbers() {
     manage "$1" expiry alice extend 999999h --json
     [ "$status" -eq 0 ] || { echo "$1: 999999h rc $status"; return 1; }
     [ "$(stamp)" = $((base + 999999 * 3600)) ] || { echo "$1: 999999h stamp $(stamp)"; return 1; }
+    # extend from the longest stamp readers accept would give 16 digits
+    put_stamp 999999999999999
+    manage "$1" expiry alice extend 1h --json
+    [ "$status" -eq 1 ] || { echo "$1: 16 digits rc $status"; return 1; }
+    [ "$(echo "$output" | jq -r .error)" = "expiry too long" ] || { echo "$1: 16 digits $output"; return 1; }
+    [ "$(stamp)" = 999999999999999 ] || { echo "$1: 16 digits changed the stamp to $(stamp)"; return 1; }
 }
 @test "expiry: a leading zero, zero, more than six digits are refused, 999999h is exact (RU+EN)" {
     require_jq; each_manage _bad_numbers
@@ -438,6 +444,24 @@ _restored_meanwhile() {
     each_lib _restored_meanwhile
 }
 
+_conf_unreadable_at_cleanup() {
+    _alice_peer
+    printf 'conf\n' > "$AWG_DIR/alice.conf"
+    printf '%s\n' $(( $(date +%s) - 60 )) > "$EXPIRY_DIR/alice"
+    # the peer goes, then the second read of the config fails (grep status 2)
+    eval "_orig_$(declare -f remove_peer_from_server)"
+    remove_peer_from_server() { _orig_remove_peer_from_server "$@" || return; grep() { return 2; }; }
+    check_expired_clients; local rc=$?
+    unset -f grep
+    [ "$rc" -eq 0 ] || { echo "$1: rc $rc"; return 1; }
+    [ -e "$AWG_DIR/alice.conf" ] || { echo "$1: files wiped on a read error"; return 1; }
+    [ -e "$EXPIRY_DIR/alice" ] || { echo "$1: stamp wiped on a read error"; return 1; }
+    [ -s "$TEST_DIR/warn" ] || { echo "$1: no warning"; return 1; }
+}
+@test "check_expired_clients: a config read error at the cleanup keeps files and expiry (RU+EN)" {
+    each_lib _conf_unreadable_at_cleanup
+}
+
 _rce_lock_busy() {
     printf '%s\n' 1900000000 > "$EXPIRY_DIR/alice"
     printf 'cron\n' > "$EXPIRY_CRON"
@@ -448,6 +472,15 @@ _rce_lock_busy() {
     [ ! -e "$EXPIRY_DIR/alice" ] || { echo "$1: stamp kept"; return 1; }
     [ -e "$EXPIRY_CRON" ] || { echo "$1: cron removed without the lock"; return 1; }
     [ -s "$TEST_DIR/warn" ] || { echo "$1: no warning"; return 1; }
+    # the lock file cannot be opened: the same, the cron job stays
+    rm -f "$TEST_DIR/warn"
+    printf '%s\n' 1900000000 > "$EXPIRY_DIR/alice"
+    rm -f "$AWG_DIR/.awg_config.lock"; mkdir "$AWG_DIR/.awg_config.lock"
+    remove_client_expiry alice 2>/dev/null || { echo "$1: open failure rc $?"; return 1; }
+    rmdir "$AWG_DIR/.awg_config.lock"
+    [ ! -e "$EXPIRY_DIR/alice" ] || { echo "$1: open failure kept the stamp"; return 1; }
+    [ -e "$EXPIRY_CRON" ] || { echo "$1: cron removed when the lock file could not be opened"; return 1; }
+    [ -s "$TEST_DIR/warn" ] || { echo "$1: no warning on open failure"; return 1; }
     # with the lock the last stamp takes the cron job with it
     printf '%s\n' 1900000000 > "$EXPIRY_DIR/alice"
     remove_client_expiry alice || { echo "$1: rc $?"; return 1; }

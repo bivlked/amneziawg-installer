@@ -7036,7 +7036,7 @@ check_expired_clients() {
                 case "$_cl_rc" in
                     0) log "Client '$name': peer is absent from the config - cleaned up orphaned artifacts and the expiry marker." ;;
                     2) log "Client '$name' is back in the config - leaving its artifacts and expiry alone." ;;
-                    *) log_warn "Client '$name': the config lock is busy, the cleanup of orphaned artifacts is postponed." ;;
+                    *) log_warn "Client '$name': the config lock is busy or the config cannot be read, the cleanup of orphaned artifacts is postponed." ;;
                 esac
             else
                 local _rp_rc=0
@@ -7047,7 +7047,7 @@ check_expired_clients() {
                     case "$_cl_rc" in
                         0) log "Client '$name' removed (expired)." ;;
                         2) log "Client '$name' removed (expired), but it came straight back into the config - leaving its artifacts and expiry alone." ;;
-                        *) log_warn "Client '$name' removed (expired), but the config lock is busy: the next run cleans up its artifacts." ;;
+                        *) log_warn "Client '$name' removed (expired), but the config lock is busy or the config cannot be read: the next run cleans up its artifacts." ;;
                     esac
                     ((removed++))
                 elif (( _rp_rc == 3 )); then
@@ -7116,12 +7116,10 @@ CRONEOF
 remove_client_expiry() {
     local name="$1" _rce_fd=""
     if [[ "${2:-}" != locked ]]; then
-        exec {_rce_fd}>"${AWG_DIR}/.awg_config.lock" || _rce_fd=""
-        if [[ -n "$_rce_fd" ]] && ! flock -x -w 10 "$_rce_fd"; then
-            exec {_rce_fd}>&-
-            _rce_fd=""
+        if ! exec {_rce_fd}>"${AWG_DIR}/.awg_config.lock" || ! flock -x -w 10 "$_rce_fd"; then
+            [[ -n "$_rce_fd" ]] && exec {_rce_fd}>&-
             rm -f "$EXPIRY_DIR/$name" 2>/dev/null
-            log_warn "The config lock is busy: the expiry stamp of '$name' is removed, the expiry cron job is kept."
+            log_warn "The config lock was not taken: the expiry stamp of '$name' is removed, the expiry cron job is kept."
             return 0
         fi
     fi
@@ -7139,7 +7137,7 @@ remove_client_expiry() {
 # orphaned). Under .awg_config.lock with a second check: restore or add could
 # have brought back a client with the same name, and then its files and
 # expiry are left alone.
-# 0 - cleaned up, 1 - lock not taken, 2 - the client is back in the config.
+# 0 - cleaned up, 1 - lock not taken or the config unreadable, 2 - the client is back in the config.
 _expiry_cleanup_if_absent() {
     local name="$1" fd
     exec {fd}>"${AWG_DIR}/.awg_config.lock" || return 1
@@ -7147,9 +7145,12 @@ _expiry_cleanup_if_absent() {
         exec {fd}>&-
         return 1
     fi
-    if grep -qxF "#_Name = ${name}" "$SERVER_CONF_FILE" 2>/dev/null; then
+    local _g=0
+    grep -qxF "#_Name = ${name}" "$SERVER_CONF_FILE" 2>/dev/null || _g=$?
+    if (( _g != 1 )); then
         exec {fd}>&-
-        return 2
+        (( _g == 0 )) && return 2
+        return 1
     fi
     _remove_client_files "$name"
     remove_client_expiry "$name" locked
