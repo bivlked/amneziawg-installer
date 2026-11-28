@@ -4692,7 +4692,13 @@ client_expiry_cmd() {
         log_error "Could not take the config lock within 30 s."
         return 1
     fi
-    if ! grep -qxF "#_Name = ${name}" "$SERVER_CONF_FILE" 2>/dev/null; then
+    if [[ ! -r "$SERVER_CONF_FILE" ]]; then
+        exec {lock_fd}>&-
+        _JSON_ERR="server config unreadable"
+        log_error "The server config $SERVER_CONF_FILE cannot be read."
+        return 1
+    fi
+    if ! grep -qxF "#_Name = ${name}" "$SERVER_CONF_FILE"; then
         exec {lock_fd}>&-
         _JSON_ERR="client not found"
         log_error "Client '$name' not found."
@@ -4734,13 +4740,17 @@ client_expiry_cmd() {
         clear) new="" ;;
     esac
     if [[ "$action" == set || "$action" == extend ]]; then
-        if [[ ! "$new" =~ ^[1-9][0-9]*$ || ${#new} -gt 15 ]]; then
+        # mv would take a directory (or a link to one) in place of the stamp as
+        # the target and put the file inside it, reporting success, while the
+        # cron job skips directories.
+        if [[ -d "$efile" ]]; then
             exec {lock_fd}>&-
-            _JSON_ERR="duration too long"
-            log_error "Duration '$dur' is too long: the stamp would exceed 15 digits."
+            _JSON_ERR="expiry stamp is a directory"
+            log_error "A directory $efile sits where the expiry stamp of '$name' belongs: remove it by hand and set the expiry again."
             return 1
         fi
-        if ! mkdir -p "${efile%/*}" || ! tmp=$(awg_mktemp "${efile%/*}") \
+        # The temp file goes to AWG_DIR, not expiry/: the cron job walks expiry/*.
+        if ! mkdir -p "${efile%/*}" || ! tmp=$(awg_mktemp "$AWG_DIR") \
             || ! printf '%s\n' "$new" > "$tmp" || ! mv -f "$tmp" "$efile"; then
             [[ -n "${tmp:-}" ]] && rm -f "$tmp"
             exec {lock_fd}>&-
@@ -4749,8 +4759,16 @@ client_expiry_cmd() {
             return 1
         fi
         changed=true
+        # The cron job is installed under the same lock under which
+        # remove_client_expiry drops it once no stamps are left.
+        if ! install_expiry_cron; then
+            exec {lock_fd}>&-
+            _JSON_ERR="expiry written, cron not installed"
+            log_error "The expiry of client '$name' is written, but the auto-removal cron job is not installed: an expired client will not be removed by itself. Do not repeat the command, the expiry is already written: check $EXPIRY_CRON, the next expiry set or add --expires installs the cron job."
+            return 1
+        fi
     elif [[ "$action" == clear && "$cur_state" != none ]]; then
-        remove_client_expiry "$name"
+        remove_client_expiry "$name" locked
         if [[ -e "$efile" || -L "$efile" ]]; then
             exec {lock_fd}>&-
             _JSON_ERR="cannot remove expiry"
@@ -4760,12 +4778,6 @@ client_expiry_cmd() {
         changed=true
     fi
     exec {lock_fd}>&-
-
-    if [[ "$action" == set || "$action" == extend ]] && ! install_expiry_cron; then
-        _JSON_ERR="expiry written, cron not installed"
-        log_error "The expiry of client '$name' is written, but the auto-removal cron job is not installed: an expired client will not be removed by itself."
-        return 1
-    fi
 
     if [[ -n "$new" ]]; then
         log "Expiry of '$name': $(date -d "@$new" '+%F %T' 2>/dev/null || echo "$new") ($(format_remaining "$new"))."
@@ -5038,7 +5050,28 @@ case $COMMAND in
                     log "vpn:// URI: $AWG_DIR/${_cname}.vpnuri"
                 fi
                 if [[ -n "$EXPIRES_DURATION" ]]; then
-                    if set_client_expiry "$_cname" "$EXPIRES_DURATION"; then
+                    # The stamp is written under the config lock and only if it
+                    # does not exist yet: the client is visible after
+                    # generate_client, and expiry set may already have given it
+                    # an expiry - that expiry is not overwritten. Under the same
+                    # lock remove_client_expiry decides whether to drop the cron
+                    # job, so a written stamp does not lose it.
+                    _exp_set_rc=0
+                    exec {_exp_fd}>"${AWG_DIR}/.awg_config.lock"
+                    if ! flock -x -w 30 "$_exp_fd"; then
+                        _exp_set_rc=3
+                    elif [[ -e "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_cname}" || -L "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_cname}" ]]; then
+                        _exp_set_rc=2
+                    else
+                        set_client_expiry "$_cname" "$EXPIRES_DURATION" || _exp_set_rc=1
+                    fi
+                    exec {_exp_fd}>&-
+                    if (( _exp_set_rc == 2 )); then
+                        log_warn "Another command set the expiry of '$_cname' while it was being created - keeping it."
+                    elif (( _exp_set_rc == 3 )); then
+                        log_error "Client '$_cname' created, but the expiry is NOT set: the config lock is busy. The client is permanent - set the expiry with expiry $_cname set $EXPIRES_DURATION."
+                        _cmd_rc=1
+                    elif (( _exp_set_rc == 0 )); then
                         install_expiry_cron || { log_error "Client '$_cname' created with an expiry, but the auto-removal cron was NOT installed - the expired client will not be removed automatically."; _cmd_rc=1; }
                     else
                         # Format is validated above, so this is a write failure

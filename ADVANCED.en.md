@@ -2099,6 +2099,8 @@ sudo bash /root/awg/manage_amneziawg.sh add guest --expires=7d
 | `30d` | 30 days |
 | `4w` | 4 weeks |
 
+The number runs from 1 to 999999 without a leading zero: `0d` and `010d` are refused.
+
 **How it works:**
 
 1. When a client is created with `--expires`, an expiration timestamp is saved to `/root/awg/expiry/<name>`.
@@ -2126,14 +2128,15 @@ sudo bash /root/awg/manage_amneziawg.sh expiry guest clear        # make the cli
 - An extension is not lost even if the cron job removes the expired client in the same second: the stamp is written under the same lock under which the cron job checks it once more before the removal.
 
 For a subscription bot `set` is the safer choice: a repeated request, a webhook retry for one,
-gives the same expiry, while a repeated `extend` adds the time twice. The `--json` answer:
+does not add the time a second time, it only counts it again from the moment of the retry. A
+repeated `extend` adds the time twice. The `--json` answer:
 
 ```json
 {"command":"expiry","ok":true,"name":"guest","action":"extend","expires_at":1798000000,"expires_at_error":null,"previous":1795408000,"changed":true}
 ```
 
 `expires_at` is the expiry after the command (`null` for a permanent client), `previous` the one
-before it, `changed` whether the stamp changed. `expires_at_error` is `"unreadable"` only for
+before it, `changed` is `true` when the command wrote or removed the stamp. `expires_at_error` is `"unreadable"` only for
 `expiry` without an action, when a stamp exists but its value cannot be read, as in `list`.
 
 **Machine-readable:** `list --json` returns two fields in every record. `expires_at` is unix time

@@ -4596,7 +4596,7 @@ client_expiry_cmd() {
         log_error "Не указано имя клиента: expiry <имя> [set <срок>|extend <срок>|clear]."
         return 1
     fi
-    validate_client_name "$name" || { _JSON_ERR="невалидное имя клиента"; return 1; }
+    validate_client_name "$name" || { _JSON_ERR="invalid client name"; return 1; }
     case "$action" in
         show|clear)
             if [[ -n "$dur" ]]; then
@@ -4632,7 +4632,13 @@ client_expiry_cmd() {
         log_error "Не удалось получить блокировку конфига за 30 с."
         return 1
     fi
-    if ! grep -qxF "#_Name = ${name}" "$SERVER_CONF_FILE" 2>/dev/null; then
+    if [[ ! -r "$SERVER_CONF_FILE" ]]; then
+        exec {lock_fd}>&-
+        _JSON_ERR="server config unreadable"
+        log_error "Серверный конфиг $SERVER_CONF_FILE не читается."
+        return 1
+    fi
+    if ! grep -qxF "#_Name = ${name}" "$SERVER_CONF_FILE"; then
         exec {lock_fd}>&-
         _JSON_ERR="client not found"
         log_error "Клиент '$name' не найден."
@@ -4674,13 +4680,16 @@ client_expiry_cmd() {
         clear) new="" ;;
     esac
     if [[ "$action" == set || "$action" == extend ]]; then
-        if [[ ! "$new" =~ ^[1-9][0-9]*$ || ${#new} -gt 15 ]]; then
+        # Каталог на месте метки (или ссылку на каталог) mv принял бы как цель и
+        # положил бы файл внутрь, отчитавшись успехом, а крон каталог пропускает.
+        if [[ -d "$efile" ]]; then
             exec {lock_fd}>&-
-            _JSON_ERR="duration too long"
-            log_error "Срок '$dur' слишком большой: метка выходит за 15 знаков."
+            _JSON_ERR="expiry stamp is a directory"
+            log_error "На месте метки срока '$name' лежит каталог $efile: уберите его вручную и задайте срок заново."
             return 1
         fi
-        if ! mkdir -p "${efile%/*}" || ! tmp=$(awg_mktemp "${efile%/*}") \
+        # Временный файл - в AWG_DIR, а не в expiry/: крон перебирает expiry/*.
+        if ! mkdir -p "${efile%/*}" || ! tmp=$(awg_mktemp "$AWG_DIR") \
             || ! printf '%s\n' "$new" > "$tmp" || ! mv -f "$tmp" "$efile"; then
             [[ -n "${tmp:-}" ]] && rm -f "$tmp"
             exec {lock_fd}>&-
@@ -4689,8 +4698,16 @@ client_expiry_cmd() {
             return 1
         fi
         changed=true
+        # Крон ставится под той же блокировкой, под которой remove_client_expiry
+        # снимает его, когда меток не осталось.
+        if ! install_expiry_cron; then
+            exec {lock_fd}>&-
+            _JSON_ERR="expiry written, cron not installed"
+            log_error "Срок клиента '$name' записан, но крон автоудаления не установлен: истёкший клиент сам не удалится. Повторять команду не нужно, срок уже записан: проверьте $EXPIRY_CRON, крон поставит следующий expiry set или add --expires."
+            return 1
+        fi
     elif [[ "$action" == clear && "$cur_state" != none ]]; then
-        remove_client_expiry "$name"
+        remove_client_expiry "$name" locked
         if [[ -e "$efile" || -L "$efile" ]]; then
             exec {lock_fd}>&-
             _JSON_ERR="cannot remove expiry"
@@ -4700,12 +4717,6 @@ client_expiry_cmd() {
         changed=true
     fi
     exec {lock_fd}>&-
-
-    if [[ "$action" == set || "$action" == extend ]] && ! install_expiry_cron; then
-        _JSON_ERR="expiry written, cron not installed"
-        log_error "Срок клиента '$name' записан, но крон автоудаления не установлен: истёкший клиент сам не удалится."
-        return 1
-    fi
 
     if [[ -n "$new" ]]; then
         log "Срок действия '$name': $(date -d "@$new" '+%F %T' 2>/dev/null || echo "$new") ($(format_remaining "$new"))."
@@ -4974,7 +4985,27 @@ case $COMMAND in
                     log "vpn:// URI: $AWG_DIR/${_cname}.vpnuri"
                 fi
                 if [[ -n "$EXPIRES_DURATION" ]]; then
-                    if set_client_expiry "$_cname" "$EXPIRES_DURATION"; then
+                    # Метку ставим под блокировкой конфига и только если её ещё
+                    # нет: клиент уже виден после generate_client, и expiry set
+                    # мог успеть задать ему срок - такой срок не перетираем.
+                    # Под той же блокировкой remove_client_expiry решает, снимать
+                    # ли cron, так что записанная метка его не потеряет.
+                    _exp_set_rc=0
+                    exec {_exp_fd}>"${AWG_DIR}/.awg_config.lock"
+                    if ! flock -x -w 30 "$_exp_fd"; then
+                        _exp_set_rc=3
+                    elif [[ -e "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_cname}" || -L "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_cname}" ]]; then
+                        _exp_set_rc=2
+                    else
+                        set_client_expiry "$_cname" "$EXPIRES_DURATION" || _exp_set_rc=1
+                    fi
+                    exec {_exp_fd}>&-
+                    if (( _exp_set_rc == 2 )); then
+                        log_warn "Срок клиента '$_cname' задала другая команда, пока шло создание - оставляю его."
+                    elif (( _exp_set_rc == 3 )); then
+                        log_error "Клиент '$_cname' создан, но срок действия НЕ установлен: блокировка конфига занята. Клиент постоянный - задайте срок через expiry $_cname set $EXPIRES_DURATION."
+                        _cmd_rc=1
+                    elif (( _exp_set_rc == 0 )); then
                         install_expiry_cron || { log_error "Клиент '$_cname' создан со сроком, но cron автоудаления НЕ установлен - истёкший клиент сам не удалится."; _cmd_rc=1; }
                     else
                         # Формат проверен выше, значит сбой записи expiry (FS/права).

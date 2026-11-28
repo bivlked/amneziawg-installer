@@ -436,8 +436,9 @@ _load_expiry_check() {
     # subshell, so a variable set inside it is invisible to the assertions and
     # the control below would have proved nothing.
     rm -f "$TEST_DIR/removed.txt"
-    remove_peer_from_server() { printf '%s
-' "$1" >> "$TEST_DIR/removed.txt"; return 0; }
+    # The stub drops the peer line as the real function does: the cleanup that
+    # follows checks under the lock that the client is really gone.
+    remove_peer_from_server() { printf '%s\n' "$1" >> "$TEST_DIR/removed.txt"; sed -i "/^#_Name = $1\$/d" "$SERVER_CONF_FILE"; return 0; }
     _remove_client_files()    { :; }
     remove_client_expiry()    { rm -f "$EXPIRY_DIR/$1"; }
     log_warn() { printf '%s\n' "$*" >> "$TEST_DIR/warns.txt"; }

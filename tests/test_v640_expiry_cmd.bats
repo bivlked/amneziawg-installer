@@ -19,22 +19,60 @@ require_jq() { command -v jq &>/dev/null || skip "jq not available"; }
 setup_expiry_env() {
     MGMT_DIR=$(mktemp -d)
     mkdir -p "$MGMT_DIR/awg" "$MGMT_DIR/bin"
-    printf '#!/bin/bash\nexit 0\n' > "$MGMT_DIR/bin/awg"
-    chmod +x "$MGMT_DIR/bin/awg"
+    # awg: keys for add, success for everything else
+    cat > "$MGMT_DIR/bin/awg" << 'STUB'
+#!/bin/bash
+case "$1" in
+    genkey|genpsk) echo "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" ;;
+    pubkey) cat >/dev/null; echo "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=" ;;
+    *) exit 0 ;;
+esac
+STUB
+    # curl: no network
+    printf '#!/bin/bash\nexit 7\n' > "$MGMT_DIR/bin/curl"
+    # flock: the real one, or a timeout when STUB_FLOCK_FAIL is set
+    printf '#!/bin/bash\n[[ -n "${STUB_FLOCK_FAIL:-}" ]] && exit 1\nexec %s "$@"\n' "$(command -v flock)" > "$MGMT_DIR/bin/flock"
+    chmod +x "$MGMT_DIR/bin/"*
     export PATH="$MGMT_DIR/bin:$PATH"
     export EXPIRY_CRON="$MGMT_DIR/awg-expiry.cron"
+    export AWG_SKIP_APPLY=1
     cat > "$MGMT_DIR/awg/awgsetup_cfg.init" << 'CONF'
 export AWG_PORT=39743
 export AWG_TUNNEL_SUBNET='10.9.9.1/24'
 export DISABLE_IPV6=1
 export ALLOWED_IPS_MODE=1
 export ALLOWED_IPS='0.0.0.0/0'
+export AWG_ENDPOINT='203.0.113.1'
+export AWG_Jc=6
+export AWG_Jmin=55
+export AWG_Jmax=380
+export AWG_S1=72
+export AWG_S2=56
+export AWG_S3=32
+export AWG_S4=16
+export AWG_H1='100000-800000'
+export AWG_H2='1000000-8000000'
+export AWG_H3='10000000-80000000'
+export AWG_H4='100000000-800000000'
+export AWG_APPLY_MODE='syncconf'
 CONF
     cat > "$MGMT_DIR/awg/awg0.conf" << 'CONF'
 [Interface]
 PrivateKey = TESTKEY
 Address = 10.9.9.1/24
+MTU = 1280
 ListenPort = 39743
+Jc = 6
+Jmin = 55
+Jmax = 380
+S1 = 72
+S2 = 56
+S3 = 32
+S4 = 16
+H1 = 100000-800000
+H2 = 1000000-8000000
+H3 = 10000000-80000000
+H4 = 100000000-800000000
 
 [Peer]
 #_Name = alice
@@ -46,14 +84,20 @@ CONF
 
 teardown() {
     rm -rf "$TEST_DIR" "${MGMT_DIR:-}"
-    unset EXPIRY_CRON
+    unset EXPIRY_CRON AWG_SKIP_APPLY STUB_FLOCK_FAIL LIB_COMMON_VER LIB_APPEND
 }
 
+# LIB_COMMON_VER replaces AWG_COMMON_VERSION in the library copy; LIB_APPEND is
+# bash appended to it (a hook into a library function).
 manage() {
     local script="$1"; shift
     local lib="awg_common.sh"
     [[ "$script" == *_en.sh ]] && lib="awg_common_en.sh"
     cp "$BATS_TEST_DIRNAME/../$lib" "$MGMT_DIR/awg/awg_common.sh"
+    if [[ -n "${LIB_COMMON_VER:-}" ]]; then
+        sed -i "s/^AWG_COMMON_VERSION=\".*\"/AWG_COMMON_VERSION=\"$LIB_COMMON_VER\"/" "$MGMT_DIR/awg/awg_common.sh"
+    fi
+    [[ -n "${LIB_APPEND:-}" ]] && printf '%s\n' "$LIB_APPEND" >> "$MGMT_DIR/awg/awg_common.sh"
     run --separate-stderr bash "$BATS_TEST_DIRNAME/../$script" "$@" \
         --conf-dir="$MGMT_DIR/awg" --server-conf="$MGMT_DIR/awg/awg0.conf"
 }
@@ -77,8 +121,13 @@ each_manage() {
 
 _set_on_permanent() {
     local now; now=$(date +%s)
-    manage "$1" expiry alice set 30d --json
+    # record where temp files are made: never in expiry/, which the cron job walks
+    LIB_APPEND='eval "_orig_$(declare -f awg_mktemp)"
+awg_mktemp() { printf "%s\n" "${1:-}" >> "$AWG_DIR/.mktemp_dirs"; _orig_awg_mktemp "$@"; }' \
+        manage "$1" expiry alice set 30d --json
     [ "$status" -eq 0 ] || { echo "$1: rc $status: $stderr"; return 1; }
+    grep -qxF "$MGMT_DIR/awg" "$MGMT_DIR/awg/.mktemp_dirs" || { echo "$1: temp dirs $(cat "$MGMT_DIR/awg/.mktemp_dirs")"; return 1; }
+    ! grep -qxF "$E" "$MGMT_DIR/awg/.mktemp_dirs" || { echo "$1: a temp file in expiry/"; return 1; }
     near "$(stamp)" $((now + 30 * 86400)) || { echo "$1: stamp $(stamp)"; return 1; }
     [ "$(echo "$output" | jq -r '.command, .ok, .action, .previous, .changed' | tr '\n' ' ')" = "expiry true set null true " ] \
         || { echo "$1: json $output"; return 1; }
@@ -141,15 +190,91 @@ _extend_refused() {
     require_jq; each_manage _extend_refused
 }
 
-_extend_overflow() {
-    put_stamp $(( $(date +%s) + 60 ))
-    manage "$1" expiry alice extend 999999999999w --json
-    [ "$status" -eq 1 ] || { echo "$1: rc $status"; return 1; }
-    [ "$(echo "$output" | jq -r .error)" = "duration too long" ] || { echo "$1: $output"; return 1; }
-    [[ "$(stamp)" =~ ^[1-9][0-9]{9}$ ]] || { echo "$1: stamp $(stamp)"; return 1; }
+_bad_numbers() {
+    local base=$(( $(date +%s) + 60 )) d
+    put_stamp "$base"
+    # 010d was read as octal (8 days), 213503982334602d wrapped to about 17
+    # hours, 5124095576030431h to a time in the past; 0d expired at once
+    for d in 010d 0d 1000000d 213503982334602d 5124095576030431h 999999999999w; do
+        manage "$1" expiry alice extend "$d" --json
+        [ "$status" -eq 1 ] || { echo "$1: $d rc $status"; return 1; }
+        [ "$(echo "$output" | jq -r .error)" = "invalid duration" ] || { echo "$1: $d $output"; return 1; }
+        [ "$(stamp)" = "$base" ] || { echo "$1: $d changed the stamp to $(stamp)"; return 1; }
+    done
+    manage "$1" expiry alice extend 999999h --json
+    [ "$status" -eq 0 ] || { echo "$1: 999999h rc $status"; return 1; }
+    [ "$(stamp)" = $((base + 999999 * 3600)) ] || { echo "$1: 999999h stamp $(stamp)"; return 1; }
 }
-@test "expiry extend: a stamp longer than 15 digits is refused (RU+EN)" {
-    require_jq; each_manage _extend_overflow
+@test "expiry: a leading zero, zero, more than six digits are refused, 999999h is exact (RU+EN)" {
+    require_jq; each_manage _bad_numbers
+}
+
+_stamp_is_dir() {
+    mkdir -p "$E/alice"
+    manage "$1" expiry alice set 30d --json
+    [ "$status" -eq 1 ] || { echo "$1: set rc $status"; return 1; }
+    [ "$(echo "$output" | jq -r .error)" = "expiry stamp is a directory" ] || { echo "$1: set $output"; return 1; }
+    [ -z "$(ls -A "$E/alice")" ] || { echo "$1: a file went into the directory: $(ls -A "$E/alice")"; return 1; }
+    ! ls "$MGMT_DIR/awg"/tmp.* >/dev/null 2>&1 || { echo "$1: temp file left"; return 1; }
+    manage "$1" expiry alice clear --json
+    [ "$status" -eq 1 ] || { echo "$1: clear rc $status"; return 1; }
+    [ "$(echo "$output" | jq -r .error)" = "cannot remove expiry" ] || { echo "$1: clear $output"; return 1; }
+}
+@test "expiry: a directory in place of the stamp is refused loudly by set and clear (RU+EN)" {
+    require_jq; each_manage _stamp_is_dir
+}
+
+_write_failures() {
+    # expiry/ is a regular file: the stamp cannot be written
+    printf 'x\n' > "$E"
+    manage "$1" expiry alice set 1d --json
+    [ "$status" -eq 1 ] || { echo "$1: write rc $status"; return 1; }
+    [ "$(echo "$output" | jq -r .error)" = "cannot write expiry" ] || { echo "$1: write $output"; return 1; }
+    rm -f "$E"
+    # the cron directory is a regular file: the stamp is written, the cron job is not
+    printf 'x\n' > "$MGMT_DIR/notadir"
+    EXPIRY_CRON="$MGMT_DIR/notadir/awg-expiry" manage "$1" expiry alice set 1d --json
+    [ "$status" -eq 1 ] || { echo "$1: cron rc $status"; return 1; }
+    [ "$(echo "$output" | jq -r .error)" = "expiry written, cron not installed" ] || { echo "$1: cron $output"; return 1; }
+    [[ "$(stamp)" =~ ^[1-9][0-9]{9}$ ]] || { echo "$1: no stamp after the cron failure"; return 1; }
+    [[ "$stderr" == *EXPIRY_CRON* || "$stderr" == *notadir* ]] || { echo "$1: the message does not name the cron path: $stderr"; return 1; }
+}
+@test "expiry: a failed stamp write and a failed cron install are reported as such (RU+EN)" {
+    require_jq; each_manage _write_failures
+}
+
+_lock_and_conf() {
+    STUB_FLOCK_FAIL=1 manage "$1" expiry alice set 1d --json
+    [ "$status" -eq 1 ] || { echo "$1: lock rc $status"; return 1; }
+    [ "$(echo "$output" | jq -r .error)" = "config lock timeout" ] || { echo "$1: lock $output"; return 1; }
+    [ "$(stamp)" = none ] || { echo "$1: stamp written without the lock"; return 1; }
+    if (( EUID != 0 )); then
+        chmod 000 "$MGMT_DIR/awg/awg0.conf"
+        manage "$1" expiry alice set 1d --json
+        chmod 600 "$MGMT_DIR/awg/awg0.conf"
+        [ "$status" -eq 1 ] || { echo "$1: conf rc $status"; return 1; }
+        [ "$(echo "$output" | jq -r .error)" = "server config unreadable" ] || { echo "$1: conf $output"; return 1; }
+    fi
+}
+@test "expiry: a lock timeout and an unreadable server config are named (RU+EN)" {
+    require_jq; each_manage _lock_and_conf
+}
+
+_add_keeps_concurrent_expiry() {
+    # expiry set lands between generate_client and the stamp write of add
+    LIB_APPEND='eval "_orig_$(declare -f generate_client)"
+generate_client() { _orig_generate_client "$@" || return; mkdir -p "$EXPIRY_DIR"; printf "%s\n" 1900000000 > "$EXPIRY_DIR/$1"; }' \
+        manage "$1" add bob --expires=1h --json --yes
+    [ "$status" -eq 0 ] || { echo "$1: add rc $status: $stderr"; return 1; }
+    [ "$(cat "$E/bob")" = 1900000000 ] || { echo "$1: add overwrote the expiry: $(cat "$E/bob")"; return 1; }
+    [ "$(echo "$output" | jq -r '.results[0].expires_at')" = 1900000000 ] || { echo "$1: $output"; return 1; }
+    manage "$1" add carol --expires=1h --json --yes
+    [ "$status" -eq 0 ] || { echo "$1: plain add rc $status"; return 1; }
+    near "$(cat "$E/carol")" $(( $(date +%s) + 3600 )) || { echo "$1: plain add stamp $(cat "$E/carol")"; return 1; }
+    [ -s "$EXPIRY_CRON" ] || { echo "$1: no cron after add"; return 1; }
+}
+@test "add --expires: keeps an expiry set by another command meanwhile, works as before otherwise (RU+EN)" {
+    require_jq; each_manage _add_keeps_concurrent_expiry
 }
 
 # ---------- clear ----------
@@ -236,6 +361,12 @@ each_lib() {
         # shellcheck source=/dev/null
         source "$BATS_TEST_DIRNAME/../$lib"
         apply_config() { echo applied >> "$TEST_DIR/apply"; }
+        # the messages are part of the contract here: rc 3 is logged as info,
+        # a failure as a warning
+        rm -f "$TEST_DIR/log" "$TEST_DIR/warn"
+        log() { printf '%s\n' "$*" >> "$TEST_DIR/log"; }
+        log_warn() { printf '%s\n' "$*" >> "$TEST_DIR/warn"; }
+        log_error() { printf '%s\n' "$*" >> "$TEST_DIR/warn"; }
         "$1" "$lib" || return 1
         seen=$((seen + 1))
     done
@@ -250,10 +381,20 @@ _stamp_guard() {
     remove_peer_from_server alice "" 1700000000 || rc=$?
     [ "$rc" -eq 3 ] || { echo "$1: changed stamp rc $rc"; return 1; }
     grep -qxF "#_Name = alice" "$SERVER_CONF_FILE" || { echo "$1: peer removed"; return 1; }
+    # a stamp that exists but cannot be read is a failure, not "changed"
+    rm -f "$EXPIRY_DIR/alice"; mkdir "$EXPIRY_DIR/alice"
+    rc=0; remove_peer_from_server alice "" 2000000000 || rc=$?
+    [ "$rc" -eq 1 ] || { echo "$1: unreadable stamp rc $rc"; return 1; }
+    grep -qxF "#_Name = alice" "$SERVER_CONF_FILE" || { echo "$1: peer removed on an unreadable stamp"; return 1; }
+    rmdir "$EXPIRY_DIR/alice"
+    # a cleared stamp is "changed"
+    rc=0; remove_peer_from_server alice "" 2000000000 || rc=$?
+    [ "$rc" -eq 3 ] || { echo "$1: cleared stamp rc $rc"; return 1; }
+    printf '%s\n' 2000000000 > "$EXPIRY_DIR/alice"
     remove_peer_from_server alice "" 2000000000 || { echo "$1: same stamp refused"; return 1; }
     ! grep -qxF "#_Name = alice" "$SERVER_CONF_FILE" || { echo "$1: peer kept"; return 1; }
 }
-@test "remove_peer_from_server: a changed expiry stamp keeps the peer, code 3 (RU+EN)" {
+@test "remove_peer_from_server: a changed or cleared stamp keeps the peer (3), an unreadable one fails (1) (RU+EN)" {
     each_lib _stamp_guard
 }
 
@@ -269,9 +410,51 @@ _extended_meanwhile() {
     grep -qxF "#_Name = alice" "$SERVER_CONF_FILE" || { echo "$1: client removed"; return 1; }
     [ "$(cat "$EXPIRY_DIR/alice")" = 2000000000 ] || { echo "$1: stamp lost"; return 1; }
     [ ! -e "$TEST_DIR/apply" ] || { echo "$1: applied"; return 1; }
+    grep -qE "изменён после проверки|changed after the check" "$TEST_DIR/log" || { echo "$1: no info line: $(cat "$TEST_DIR/log")"; return 1; }
+    [ ! -s "$TEST_DIR/warn" ] || { echo "$1: warned: $(cat "$TEST_DIR/warn")"; return 1; }
 }
 @test "check_expired_clients: a stamp extended after the read keeps the client (RU+EN)" {
     each_lib _extended_meanwhile
+}
+
+_restored_meanwhile() {
+    _alice_peer
+    printf 'conf\n' > "$AWG_DIR/alice.conf"
+    printf '%s\n' $(( $(date +%s) - 60 )) > "$EXPIRY_DIR/alice"
+    # the peer goes, then restore brings the client back and expiry extends it,
+    # all before the cron job cleans up
+    eval "_orig_$(declare -f remove_peer_from_server)"
+    remove_peer_from_server() {
+        _orig_remove_peer_from_server "$@" || return
+        printf '\n[Peer]\n#_Name = alice\nPublicKey = PK_alice\nAllowedIPs = 10.9.9.2/32\n' >> "$SERVER_CONF_FILE"
+        printf 'restored\n' > "$AWG_DIR/alice.conf"
+        printf '%s\n' 2000000000 > "$EXPIRY_DIR/alice"
+    }
+    check_expired_clients || { echo "$1: rc $?"; return 1; }
+    [ "$(cat "$AWG_DIR/alice.conf" 2>/dev/null)" = restored ] || { echo "$1: restored conf wiped"; return 1; }
+    [ "$(cat "$EXPIRY_DIR/alice" 2>/dev/null)" = 2000000000 ] || { echo "$1: restored expiry wiped"; return 1; }
+}
+@test "check_expired_clients: a client restored before the cleanup keeps its files and expiry (RU+EN)" {
+    each_lib _restored_meanwhile
+}
+
+_rce_lock_busy() {
+    printf '%s\n' 1900000000 > "$EXPIRY_DIR/alice"
+    printf 'cron\n' > "$EXPIRY_CRON"
+    # the lock is busy: the stamp goes, the cron job stays
+    flock() { return 1; }
+    remove_client_expiry alice || { echo "$1: rc $?"; return 1; }
+    unset -f flock
+    [ ! -e "$EXPIRY_DIR/alice" ] || { echo "$1: stamp kept"; return 1; }
+    [ -e "$EXPIRY_CRON" ] || { echo "$1: cron removed without the lock"; return 1; }
+    [ -s "$TEST_DIR/warn" ] || { echo "$1: no warning"; return 1; }
+    # with the lock the last stamp takes the cron job with it
+    printf '%s\n' 1900000000 > "$EXPIRY_DIR/alice"
+    remove_client_expiry alice || { echo "$1: rc $?"; return 1; }
+    [ ! -e "$EXPIRY_CRON" ] || { echo "$1: cron kept with no stamps"; return 1; }
+}
+@test "remove_client_expiry: drops the cron job only under the config lock (RU+EN)" {
+    each_lib _rce_lock_busy
 }
 
 _unchanged_removed() {
@@ -290,11 +473,12 @@ _unchanged_removed() {
 # ---------- check --json versions ----------
 
 _check_versions() {
-    manage "$1" check --json
     local want; want=$(sed -n 's/^SCRIPT_VERSION="\(.*\)"$/\1/p' "$BATS_TEST_DIRNAME/../$1")
     [ -n "$want" ] || { echo "$1: no SCRIPT_VERSION"; return 1; }
+    # the library reports its own version: same X.Y series, another patch
+    LIB_COMMON_VER="${want%.*}.99" manage "$1" check --json
     [ "$(echo "$output" | jq -r .script_version)" = "$want" ] || { echo "$1: script_version in $output"; return 1; }
-    [ "$(echo "$output" | jq -r .common_version)" = "$want" ] || { echo "$1: common_version in $output"; return 1; }
+    [ "$(echo "$output" | jq -r .common_version)" = "${want%.*}.99" ] || { echo "$1: common_version in $output"; return 1; }
 }
 @test "check --json: script_version and common_version (RU+EN)" {
     require_jq; each_manage _check_versions

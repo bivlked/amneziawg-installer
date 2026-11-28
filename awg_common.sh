@@ -5011,8 +5011,14 @@ remove_peer_from_server() {
     # прочитал. Команда expiry пишет метку под этой же блокировкой, поэтому
     # продление в этот момент не теряется. Код 3 отличает «срок изменился» от сбоя.
     if [[ -n "${3:-}" ]]; then
-        local _stamp=""
-        _stamp=$(cat "${EXPIRY_DIR:-$AWG_DIR/expiry}/$name" 2>/dev/null) || _stamp=""
+        local _stamp="" _sf="${EXPIRY_DIR:-$AWG_DIR/expiry}/$name"
+        # Метки нет - её сняли (clear), это код 3. Метка есть, но не
+        # читается - это сбой, а не «срок изменился».
+        if [[ -e "$_sf" || -L "$_sf" ]] && ! _stamp=$(cat "$_sf" 2>/dev/null); then
+            log_error "Метка срока '$name' не читается - не удаляю"
+            exec {lock_fd}>&-
+            return 1
+        fi
         if [[ "$_stamp" != "$3" ]]; then
             exec {lock_fd}>&-
             return 3
@@ -6763,11 +6769,14 @@ EXPIRY_CRON="${EXPIRY_CRON:-/etc/cron.d/awg-expiry}"
 parse_duration() {
     local input="$1"
     local num unit
-    if [[ "$input" =~ ^([0-9]+)([hdw])$ ]]; then
+    # Число без ведущего нуля и не длиннее шести знаков: ведущий ноль bash
+    # читает как восьмеричное (010d давал 8 дней), а длинное число молча
+    # заворачивается в 64-битной арифметике (срок мог выйти в прошлом).
+    if [[ "$input" =~ ^([1-9][0-9]{0,5})([hdw])$ ]]; then
         num="${BASH_REMATCH[1]}"
         unit="${BASH_REMATCH[2]}"
     else
-        log_error "Некорректный формат длительности: '$input'. Используйте: 1h, 12h, 1d, 7d, 4w"
+        log_error "Некорректный формат длительности: '$input'. Используйте число от 1 до 999999 без ведущего нуля и h, d или w: 1h, 12h, 1d, 7d, 4w"
         return 1
     fi
     case "$unit" in
@@ -6912,16 +6921,24 @@ check_expired_clients() {
                 # Гард [[ -r ]]: временно отсутствующий/нечитаемый конфиг
                 # (mid-restore, сбой ФС) НЕ повод стирать артефакты клиента -
                 # такой случай уходит в обычную ветку с warn и повтором позже.
-                _remove_client_files "$name"
-                remove_client_expiry "$name"
-                log "Клиент '$name': peer отсутствует в конфиге - зачищены осиротевшие артефакты и expiry-метка."
+                local _cl_rc=0
+                _expiry_cleanup_if_absent "$name" || _cl_rc=$?
+                case "$_cl_rc" in
+                    0) log "Клиент '$name': peer отсутствует в конфиге - зачищены осиротевшие артефакты и expiry-метка." ;;
+                    2) log "Клиент '$name' снова есть в конфиге - артефакты и срок не трогаю." ;;
+                    *) log_warn "Клиент '$name': блокировка конфига занята, зачистка осиротевших артефактов отложена." ;;
+                esac
             else
                 local _rp_rc=0
-                remove_peer_from_server "$name" "" "$expires_at" 2>/dev/null || _rp_rc=$?
+                remove_peer_from_server "$name" "" "$expires_at" || _rp_rc=$?
                 if (( _rp_rc == 0 )); then
-                    _remove_client_files "$name"
-                    remove_client_expiry "$name"
-                    log "Клиент '$name' удалён (истёк)."
+                    local _cl_rc=0
+                    _expiry_cleanup_if_absent "$name" || _cl_rc=$?
+                    case "$_cl_rc" in
+                        0) log "Клиент '$name' удалён (истёк)." ;;
+                        2) log "Клиент '$name' удалён (истёк), но тут же вернулся в конфиг - артефакты и срок не трогаю." ;;
+                        *) log_warn "Клиент '$name' удалён (истёк), но блокировка конфига занята: артефакты дочистит следующий запуск." ;;
+                    esac
                     ((removed++))
                 elif (( _rp_rc == 3 )); then
                     log "Срок клиента '$name' изменён после проверки - клиента не трогаю."
@@ -6979,12 +6996,52 @@ CRONEOF
 }
 
 # Удаление expiry-данных клиента
+# remove_client_expiry <name> [locked]
+# Метка и проверка «меток больше нет» с удалением cron идут под
+# .awg_config.lock: иначе параллельный expiry set мог записать метку между
+# проверкой и rm, и cron исчезал при живом сроке. Вызывающий, который уже
+# держит блокировку, передаёт locked (flock не реентерабелен). Блокировку не
+# получили - метку всё равно снимаем, а cron оставляем: лишний cron без меток
+# безвреден.
 remove_client_expiry() {
-    local name="$1"
+    local name="$1" _rce_fd=""
+    if [[ "${2:-}" != locked ]]; then
+        exec {_rce_fd}>"${AWG_DIR}/.awg_config.lock" || _rce_fd=""
+        if [[ -n "$_rce_fd" ]] && ! flock -x -w 10 "$_rce_fd"; then
+            exec {_rce_fd}>&-
+            _rce_fd=""
+            rm -f "$EXPIRY_DIR/$name" 2>/dev/null
+            log_warn "Блокировка конфига занята: метка срока '$name' снята, cron-задача expiry оставлена."
+            return 0
+        fi
+    fi
     rm -f "$EXPIRY_DIR/$name" 2>/dev/null
     # Удаляем cron если больше нет клиентов с expiry
     if [[ -d "$EXPIRY_DIR" ]] && [[ -z "$(ls -A "$EXPIRY_DIR" 2>/dev/null)" ]]; then
         rm -f "$EXPIRY_CRON" 2>/dev/null
         log_debug "Cron-задача expiry удалена (нет клиентов с expiry)."
     fi
+    [[ -n "$_rce_fd" ]] && exec {_rce_fd}>&-
+    return 0
+}
+
+# Зачистка клиента, которого уже нет в серверном конфиге (истёк или осиротел).
+# Под .awg_config.lock с повторной проверкой: restore или add могли вернуть
+# клиента с тем же именем, и тогда его файлы и срок не трогаем.
+# 0 - зачищено, 1 - блокировка не получена, 2 - клиент снова в конфиге.
+_expiry_cleanup_if_absent() {
+    local name="$1" fd
+    exec {fd}>"${AWG_DIR}/.awg_config.lock" || return 1
+    if ! flock -x -w 10 "$fd"; then
+        exec {fd}>&-
+        return 1
+    fi
+    if grep -qxF "#_Name = ${name}" "$SERVER_CONF_FILE" 2>/dev/null; then
+        exec {fd}>&-
+        return 2
+    fi
+    _remove_client_files "$name"
+    remove_client_expiry "$name" locked
+    exec {fd}>&-
+    return 0
 }
