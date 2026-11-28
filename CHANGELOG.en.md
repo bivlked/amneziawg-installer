@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [6.3.13] - 2026-11-28
+
+**v6.3.13** - `--uninstall` leaves the server untouched when its backup fails; `manage backup` keeps the ACL on `backups/`; the `block-ru` status reads Docker rules correctly.
+
 ### Fixed
 
 - `--uninstall` no longer removes the server when the backup before removal could not be created. A failed backup used to be one yellow line, and the removal went on together with the keys. Now the installer checks the `tar` exit code, reads the archive back and on a failure stops before anything is changed: with `--yes` it exits with code 1, without it it asks whether to remove everything without a backup and goes on only after `yes`. The reason `tar` gave is shown, a half-written archive is removed, and a file already at the archive path is not overwritten. The archive is created with mode 600 right away. `tar` exit code 1 (a file changed while it was read, a cron log for one) with an archive that reads back counts as success, and `tar` warnings are shown on success too.
@@ -2428,7 +2432,8 @@ Major security and reliability update after several consecutive code audits. The
 - Diagnostic report (`--diagnostic`).
 - Full uninstall (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.12...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.13...HEAD
+[6.3.13]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.12...v6.3.13
 [6.3.12]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.11...v6.3.12
 [6.3.11]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.10...v6.3.11
 [6.3.10]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.9...v6.3.10
