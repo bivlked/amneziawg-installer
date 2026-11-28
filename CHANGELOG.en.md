@@ -12,6 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `manage expiry <name> [set <duration>|extend <duration>|clear]` changes the expiry of an existing client ([#250](https://github.com/bivlked/amneziawg-installer/issues/250)). Before, the expiry was set only at `add`, and renewing a subscription took `remove` and `add` with a new key pair, that is, importing the config again. Now the keys, the peer and the `.conf` stay the same. `set` sets the expiry from now, `extend` adds to the current one (an expired client the cron job has not removed yet is extended from now), `clear` makes the client permanent, and without an action the command shows the expiry. `--json` is supported. An extension is not lost even if the cron job removes the expired client in the same second: the stamp is written under the config lock, and the cron job checks it once more before the removal.
+- `check --json` returns `script_version` and `common_version`, the versions of `manage_amneziawg.sh` and `awg_common.sh`: after a script update a GUI sees the installed version without parsing `help` ([D#247](https://github.com/bivlked/amneziawg-installer/discussions/247)).
+
 ## [6.3.13] - 2026-11-28
 
 **v6.3.13** - `--uninstall` leaves the server untouched when its backup fails; `manage backup` keeps the ACL on `backups/`; the `block-ru` status reads Docker rules correctly.

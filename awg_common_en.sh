@@ -5048,7 +5048,7 @@ EOF
 }
 
 # Remove [Peer] from server config by name (with locking)
-# remove_peer_from_server <name>
+# remove_peer_from_server <name> [expected_PublicKey] [expected_expiry_stamp]
 remove_peer_from_server() {
     local name="$1"
 
@@ -5092,6 +5092,18 @@ remove_peer_from_server() {
             log_error "Peer '$name' in the config is no longer the one this operation created - not removing it"
             exec {lock_fd}>&-
             return 1
+        fi
+    fi
+    # Optional expected expiry stamp (check_expired_clients): an expired client
+    # is removed only if its expiry was not changed after the cron job read it.
+    # The expiry command writes the stamp under this same lock, so an extension
+    # made at that moment is not lost. Code 3 tells "expiry changed" from a failure.
+    if [[ -n "${3:-}" ]]; then
+        local _stamp=""
+        _stamp=$(cat "${EXPIRY_DIR:-$AWG_DIR/expiry}/$name" 2>/dev/null) || _stamp=""
+        if [[ "$_stamp" != "$3" ]]; then
+            exec {lock_fd}>&-
+            return 3
         fi
     fi
 
@@ -7013,13 +7025,19 @@ check_expired_clients() {
                 _remove_client_files "$name"
                 remove_client_expiry "$name"
                 log "Client '$name': peer is absent from the config - cleaned up orphaned artifacts and the expiry marker."
-            elif remove_peer_from_server "$name" 2>/dev/null; then
-                _remove_client_files "$name"
-                remove_client_expiry "$name"
-                log "Client '$name' removed (expired)."
-                ((removed++))
             else
-                log_warn "Failed to remove expired client '$name'."
+                local _rp_rc=0
+                remove_peer_from_server "$name" "" "$expires_at" 2>/dev/null || _rp_rc=$?
+                if (( _rp_rc == 0 )); then
+                    _remove_client_files "$name"
+                    remove_client_expiry "$name"
+                    log "Client '$name' removed (expired)."
+                    ((removed++))
+                elif (( _rp_rc == 3 )); then
+                    log "The expiry of client '$name' changed after the check - leaving the client alone."
+                else
+                    log_warn "Failed to remove expired client '$name'."
+                fi
             fi
         fi
     done

@@ -2029,7 +2029,7 @@ check_server() {
         local _c_clients _jok=false
         _c_clients=$(grep -c '^\[Peer\]' "$SERVER_CONF_FILE" 2>/dev/null) || _c_clients=0
         [[ "$ok" -eq 1 ]] && _jok=true
-        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err}"
+        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\"}"
     fi
 
     if [[ "$ok" -eq 1 ]]; then
@@ -4632,6 +4632,156 @@ block_ru_cmd() {
     esac
 }
 
+# Expiry of an existing client (issue #250): show it, set it from now, extend it
+# from the current expiry, clear it. Keys, the peer and the client config do not
+# change, so no config apply is needed: the expiry is enforced by the cron job
+# /etc/cron.d/awg-expiry.
+# client_expiry_cmd <name> [show|set <duration>|extend <duration>|clear]
+client_expiry_cmd() {
+    local name="${1:-}" action="${2:-show}" dur="${3:-}"
+    local secs=0 efile lock_fd cur="" cur_state new="" now changed=false tmp
+    if (( $# > 3 )); then
+        _JSON_ERR="too many expiry arguments"
+        log_error "expiry takes a name, an action and a duration, got extra: $*"
+        return 1
+    fi
+    if [[ "${CLI_ADD_EXPIRES_SEEN:-0}" == "1" ]]; then
+        _JSON_ERR="--expires works only with add"
+        log_error "--expires works only with add. For an existing client: expiry <name> set <duration>."
+        return 1
+    fi
+    if [[ -z "$name" ]]; then
+        _JSON_ERR="client name required"
+        log_error "Client name not specified: expiry <name> [set <duration>|extend <duration>|clear]."
+        return 1
+    fi
+    validate_client_name "$name" || { _JSON_ERR="invalid client name"; return 1; }
+    case "$action" in
+        show|clear)
+            if [[ -n "$dur" ]]; then
+                _JSON_ERR="unexpected argument"
+                log_error "expiry $action takes no duration, got: '$dur'."
+                return 1
+            fi ;;
+        set|extend)
+            if [[ -z "$dur" ]]; then
+                _JSON_ERR="duration required"
+                log_error "Specify a duration: expiry $name $action 30d (formats 1h, 12h, 1d, 7d, 30d, 4w)."
+                return 1
+            fi
+            secs=$(parse_duration "$dur") || { _JSON_ERR="invalid duration"; return 1; } ;;
+        *)
+            _JSON_ERR="unknown expiry action"
+            log_error "Unknown expiry action: '$action' (expected: set, extend or clear; no action shows the expiry)."
+            return 1 ;;
+    esac
+
+    efile="${EXPIRY_DIR:-$AWG_DIR/expiry}/$name"
+    # The same lock under which remove_peer_from_server checks the stamp before
+    # removing an expired client: an extension is not lost even if the cron job
+    # has already decided to remove, and the client cannot vanish between the
+    # check and the write.
+    if ! exec {lock_fd}>"${AWG_DIR}/.awg_config.lock"; then
+        _JSON_ERR="cannot open config lock"
+        log_error "Cannot open the config lock."
+        return 1
+    fi
+    if ! flock -x -w 30 "$lock_fd"; then
+        exec {lock_fd}>&-
+        _JSON_ERR="config lock timeout"
+        log_error "Could not take the config lock within 30 s."
+        return 1
+    fi
+    if ! grep -qxF "#_Name = ${name}" "$SERVER_CONF_FILE" 2>/dev/null; then
+        exec {lock_fd}>&-
+        _JSON_ERR="client not found"
+        log_error "Client '$name' not found."
+        return 1
+    fi
+    # The value form is the one list_clients and check_expired_clients use:
+    # canonical decimal, at most 15 digits.
+    if [[ -e "$efile" || -L "$efile" ]]; then
+        cur_state=bad
+        if [[ -f "$efile" ]] && cur=$(cat "$efile" 2>/dev/null) \
+            && [[ "$cur" =~ ^(0|[1-9][0-9]*)$ && ${#cur} -le 15 ]]; then
+            cur_state=ok
+        else
+            cur=""
+        fi
+    else
+        cur_state=none
+    fi
+    now=$(date +%s)
+    case "$action" in
+        show) new="$cur" ;;
+        set) new=$((now + secs)) ;;
+        extend)
+            if [[ "$cur_state" == none ]]; then
+                exec {lock_fd}>&-
+                _JSON_ERR="client has no expiry, use set"
+                log_error "Client '$name' has no expiry, there is nothing to extend: set one with expiry $name set $dur."
+                return 1
+            fi
+            if [[ "$cur_state" == bad ]]; then
+                exec {lock_fd}>&-
+                _JSON_ERR="expiry unreadable, use set"
+                log_error "The expiry stamp of client '$name' is unreadable: set the expiry again with expiry $name set $dur."
+                return 1
+            fi
+            # An expired client the cron job has not removed yet is extended
+            # from now, not from a date in the past.
+            if (( cur > now )); then new=$((cur + secs)); else new=$((now + secs)); fi ;;
+        clear) new="" ;;
+    esac
+    if [[ "$action" == set || "$action" == extend ]]; then
+        if [[ ! "$new" =~ ^[1-9][0-9]*$ || ${#new} -gt 15 ]]; then
+            exec {lock_fd}>&-
+            _JSON_ERR="duration too long"
+            log_error "Duration '$dur' is too long: the stamp would exceed 15 digits."
+            return 1
+        fi
+        if ! mkdir -p "${efile%/*}" || ! tmp=$(awg_mktemp "${efile%/*}") \
+            || ! printf '%s\n' "$new" > "$tmp" || ! mv -f "$tmp" "$efile"; then
+            [[ -n "${tmp:-}" ]] && rm -f "$tmp"
+            exec {lock_fd}>&-
+            _JSON_ERR="cannot write expiry"
+            log_error "Failed to write the expiry of client '$name'."
+            return 1
+        fi
+        changed=true
+    elif [[ "$action" == clear && "$cur_state" != none ]]; then
+        remove_client_expiry "$name"
+        if [[ -e "$efile" || -L "$efile" ]]; then
+            exec {lock_fd}>&-
+            _JSON_ERR="cannot remove expiry"
+            log_error "Failed to clear the expiry of client '$name': the stamp is still there."
+            return 1
+        fi
+        changed=true
+    fi
+    exec {lock_fd}>&-
+
+    if [[ "$action" == set || "$action" == extend ]] && ! install_expiry_cron; then
+        _JSON_ERR="expiry written, cron not installed"
+        log_error "The expiry of client '$name' is written, but the auto-removal cron job is not installed: an expired client will not be removed by itself."
+        return 1
+    fi
+
+    if [[ -n "$new" ]]; then
+        log "Expiry of '$name': $(date -d "@$new" '+%F %T' 2>/dev/null || echo "$new") ($(format_remaining "$new"))."
+    elif [[ "$action" == show && "$cur_state" == bad ]]; then
+        log_warn "The expiry stamp of client '$name' is unreadable. Set the expiry again with expiry $name set <duration> or clear it with expiry $name clear."
+    else
+        log "Client '$name' has no expiry."
+    fi
+    local _jnew=null _jprev=null _jerr=null
+    [[ -n "$new" ]] && _jnew="$new"
+    [[ -n "$cur" ]] && _jprev="$cur"
+    [[ "$action" == show && "$cur_state" == bad ]] && _jerr='"unreadable"'
+    json_out "{\"command\":\"expiry\",\"ok\":true,\"name\":\"$(json_escape "$name")\",\"action\":\"$action\",\"expires_at\":$_jnew,\"expires_at_error\":$_jerr,\"previous\":$_jprev,\"changed\":$changed}"
+    return 0
+}
+
 usage() {
     # C1: explicit help (rc=0) -> stdout + exit 0; usage error (rc!=0, default)
     # -> stderr + exit 1. Explicit-help callers pass 0, error callers omit the
@@ -4684,6 +4834,8 @@ usage() {
     echo "  exit-ip <IPv4|off>          The address client traffic leaves to the internet from (clients unchanged)"
     echo "  block-ru [on|off|update]    Block client access to Russian IPv4 addresses; no argument - show the state"
     echo "  modify <name> <p> <v> Modify a client parameter"
+    echo "  expiry <name> [set|extend <dur>|clear]  Client expiry without new keys: show it, set it"
+    echo "                        from now, extend it from the current expiry, clear it"
     echo "  backup                Create a backup"
     echo "  restore [file]        Restore from backup"
     echo "  check | status        Check server status"
@@ -5211,6 +5363,9 @@ case $COMMAND in
         ;;
     block-ru)
         block_ru_cmd "${ARGS[@]}" || _cmd_rc=1
+        ;;
+    expiry)
+        client_expiry_cmd "${ARGS[@]}" || _cmd_rc=1
         ;;
     restart)
         log "Restarting service..."

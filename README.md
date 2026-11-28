@@ -529,6 +529,7 @@ sudo bash /root/awg/manage_amneziawg.sh <команда> [аргументы]
 | `add`     | `<имя> [имя2 ...] [--expires=ВРЕМЯ] [--allowed-ips=СПИСОК]` | Добавить клиента(ов) (опц. с истечением и индивид. маршрутами) | Нет (авто) |
 | `remove`  | `<имя> [имя2 ...]`     | Удалить клиента(ов)          |  Нет (авто) |
 | `list`    | `[-v] [--json]`        | Список клиентов (`-v` детали, `--json` машиночитаемый с `client_ipv6` и `expires_at`) |       Нет     |
+| `expiry`  | `<имя> [set\|extend <срок>\|clear]` | Срок клиента: показать, задать, продлить, снять (ключи прежние) |       Нет     |
 | `show`    |                        | Статус `awg show`            |       Нет     |
 | `stats`   | `[--json]`             | Статистика трафика по клиентам |       Нет     |
 | `qr`      | `<имя> [--vpn]`        | QR-код клиента прямо в терминале (`--vpn` - QR ссылки `vpn://`) |       Нет     |
@@ -713,7 +714,7 @@ sudo bash /root/awg/manage_amneziawg.sh restart              # Перезапу�
 
 <details>
   <summary><strong>В: Как создать временного клиента?</strong></summary>
-  <b>О:</b> <code>sudo bash /root/awg/manage_amneziawg.sh add guest --expires=7d</code>. Форматы: <code>1h</code>, <code>12h</code>, <code>1d</code>, <code>7d</code>, <code>30d</code>, <code>4w</code>. Cron проверяет каждые 5 минут и автоматически удаляет истёкших клиентов.
+  <b>О:</b> <code>sudo bash /root/awg/manage_amneziawg.sh add guest --expires=7d</code>. Форматы: <code>1h</code>, <code>12h</code>, <code>1d</code>, <code>7d</code>, <code>30d</code>, <code>4w</code>. Cron проверяет каждые 5 минут и автоматически удаляет истёкших клиентов. Продлить срок без новых ключей: <code>sudo bash /root/awg/manage_amneziawg.sh expiry guest extend 7d</code>.
 </details>
 
 <details>

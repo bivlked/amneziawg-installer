@@ -528,6 +528,7 @@ Full list: `... help` or [ADVANCED.en.md#manage-commands-adv](ADVANCED.en.md#man
 | `add`     | `<name> [name2 ...] [--expires=DUR] [--allowed-ips=LIST]` | Add client(s) (opt. with expiry and per-client routes) | No (auto) |
 | `remove`  | `<name> [name2 ...]`   | Remove client(s)               | No (auto) |
 | `list`    | `[-v] [--json]`        | List clients (`-v` for details, `--json` machine-readable with `client_ipv6` and `expires_at`)|    No     |
+| `expiry`  | `<name> [set\|extend <dur>\|clear]` | Client expiry: show, set, extend, clear (same keys) |       No      |
 | `show`    |                        | Run `awg show`                 |    No     |
 | `stats`   | `[--json]`             | Per-client traffic statistics  |    No     |
 | `qr`      | `<name> [--vpn]`       | The client's QR code right in the terminal (`--vpn` - the `vpn://` link QR) |    No     |
@@ -712,7 +713,7 @@ For selectively routing the Russian segment through Cloudflare WARP via a BGP fe
 
 <details>
   <summary><strong>Q: How do I create a temporary client?</strong></summary>
-  <b>A:</b> <code>sudo bash /root/awg/manage_amneziawg.sh add guest --expires=7d</code>. Formats: <code>1h</code>, <code>12h</code>, <code>1d</code>, <code>7d</code>, <code>30d</code>, <code>4w</code>. A cron job checks every 5 minutes and automatically removes expired clients.
+  <b>A:</b> <code>sudo bash /root/awg/manage_amneziawg.sh add guest --expires=7d</code>. Formats: <code>1h</code>, <code>12h</code>, <code>1d</code>, <code>7d</code>, <code>30d</code>, <code>4w</code>. A cron job checks every 5 minutes and automatically removes expired clients. To extend the expiry without new keys: <code>sudo bash /root/awg/manage_amneziawg.sh expiry guest extend 7d</code>.
 </details>
 
 <details>

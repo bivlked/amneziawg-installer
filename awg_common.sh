@@ -4960,7 +4960,7 @@ EOF
 }
 
 # Удаление [Peer] из серверного конфига по имени (с блокировкой)
-# remove_peer_from_server <name>
+# remove_peer_from_server <name> [ожидаемый_PublicKey] [ожидаемая_метка_срока]
 remove_peer_from_server() {
     local name="$1"
 
@@ -5004,6 +5004,18 @@ remove_peer_from_server() {
             log_error "Пир '$name' в конфиге уже не тот, что создавала эта операция - не удаляю"
             exec {lock_fd}>&-
             return 1
+        fi
+    fi
+    # Необязательная ожидаемая метка срока (check_expired_clients): истёкший
+    # клиент удаляется, только если срок не меняли после того, как крон его
+    # прочитал. Команда expiry пишет метку под этой же блокировкой, поэтому
+    # продление в этот момент не теряется. Код 3 отличает «срок изменился» от сбоя.
+    if [[ -n "${3:-}" ]]; then
+        local _stamp=""
+        _stamp=$(cat "${EXPIRY_DIR:-$AWG_DIR/expiry}/$name" 2>/dev/null) || _stamp=""
+        if [[ "$_stamp" != "$3" ]]; then
+            exec {lock_fd}>&-
+            return 3
         fi
     fi
 
@@ -6903,13 +6915,19 @@ check_expired_clients() {
                 _remove_client_files "$name"
                 remove_client_expiry "$name"
                 log "Клиент '$name': peer отсутствует в конфиге - зачищены осиротевшие артефакты и expiry-метка."
-            elif remove_peer_from_server "$name" 2>/dev/null; then
-                _remove_client_files "$name"
-                remove_client_expiry "$name"
-                log "Клиент '$name' удалён (истёк)."
-                ((removed++))
             else
-                log_warn "Не удалось удалить истёкшего клиента '$name'."
+                local _rp_rc=0
+                remove_peer_from_server "$name" "" "$expires_at" 2>/dev/null || _rp_rc=$?
+                if (( _rp_rc == 0 )); then
+                    _remove_client_files "$name"
+                    remove_client_expiry "$name"
+                    log "Клиент '$name' удалён (истёк)."
+                    ((removed++))
+                elif (( _rp_rc == 3 )); then
+                    log "Срок клиента '$name' изменён после проверки - клиента не трогаю."
+                else
+                    log_warn "Не удалось удалить истёкшего клиента '$name'."
+                fi
             fi
         fi
     done
