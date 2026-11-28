@@ -70,7 +70,7 @@ MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
 # Если AWG_BRANCH переопределён (не v$SCRIPT_VERSION), проверка пропускается.
 # Формат: sha256sum output (hex, 64 chars).
 COMMON_SCRIPT_SHA256="dab368f5aefbaa5a2e99adc68561f483c7d80025fd8fcd3c383b56d9e84a6350"
-MANAGE_SCRIPT_SHA256="ee250fa008f1202e72665ed85415ae431091389f9b27716f258d04113e3263b3"
+MANAGE_SCRIPT_SHA256="8ccc60dd98ead37768433bd50fcd8daf78f46fb10ee722257b05163f0245a238"
 
 # Пин модуля для ядер старее 6.7 без готового пакета (H0, 31 jul 2026). Модуль
 # из PPA там не используется (см. _kernel_supports_awg3): модуль собирается из
