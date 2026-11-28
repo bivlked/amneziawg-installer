@@ -4998,20 +4998,19 @@ case $COMMAND in
                     # мог успеть задать ему срок - такой срок не перетираем.
                     # Под той же блокировкой remove_client_expiry решает, снимать
                     # ли cron, так что записанная метка его не потеряет.
-                    _exp_set_rc=0
-                    exec {_exp_fd}>"${AWG_DIR}/.awg_config.lock"
-                    if ! flock -x -w 30 "$_exp_fd"; then
+                    _exp_set_rc=0 _exp_fd=""
+                    if ! exec {_exp_fd}>"${AWG_DIR}/.awg_config.lock" || ! flock -x -w 30 "$_exp_fd"; then
                         _exp_set_rc=3
                     elif [[ -e "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_cname}" || -L "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_cname}" ]]; then
                         _exp_set_rc=2
                     else
                         set_client_expiry "$_cname" "$EXPIRES_DURATION" || _exp_set_rc=1
                     fi
-                    exec {_exp_fd}>&-
+                    [[ -n "$_exp_fd" ]] && exec {_exp_fd}>&-
                     if (( _exp_set_rc == 2 )); then
                         log_warn "Срок клиента '$_cname' задала другая команда, пока шло создание - оставляю его."
                     elif (( _exp_set_rc == 3 )); then
-                        log_error "Клиент '$_cname' создан, но срок действия НЕ установлен: блокировка конфига занята. Клиент постоянный - задайте срок через expiry $_cname set $EXPIRES_DURATION."
+                        log_error "Клиент '$_cname' создан, но срок действия НЕ установлен: блокировка конфига не получена. Клиент постоянный - задайте срок через expiry $_cname set $EXPIRES_DURATION."
                         _cmd_rc=1
                     elif (( _exp_set_rc == 0 )); then
                         install_expiry_cron || { log_error "Клиент '$_cname' создан со сроком, но cron автоудаления НЕ установлен - истёкший клиент сам не удалится."; _cmd_rc=1; }

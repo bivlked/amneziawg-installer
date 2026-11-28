@@ -5065,20 +5065,19 @@ case $COMMAND in
                     # an expiry - that expiry is not overwritten. Under the same
                     # lock remove_client_expiry decides whether to drop the cron
                     # job, so a written stamp does not lose it.
-                    _exp_set_rc=0
-                    exec {_exp_fd}>"${AWG_DIR}/.awg_config.lock"
-                    if ! flock -x -w 30 "$_exp_fd"; then
+                    _exp_set_rc=0 _exp_fd=""
+                    if ! exec {_exp_fd}>"${AWG_DIR}/.awg_config.lock" || ! flock -x -w 30 "$_exp_fd"; then
                         _exp_set_rc=3
                     elif [[ -e "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_cname}" || -L "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_cname}" ]]; then
                         _exp_set_rc=2
                     else
                         set_client_expiry "$_cname" "$EXPIRES_DURATION" || _exp_set_rc=1
                     fi
-                    exec {_exp_fd}>&-
+                    [[ -n "$_exp_fd" ]] && exec {_exp_fd}>&-
                     if (( _exp_set_rc == 2 )); then
                         log_warn "Another command set the expiry of '$_cname' while it was being created - keeping it."
                     elif (( _exp_set_rc == 3 )); then
-                        log_error "Client '$_cname' created, but the expiry is NOT set: the config lock is busy. The client is permanent - set the expiry with expiry $_cname set $EXPIRES_DURATION."
+                        log_error "Client '$_cname' created, but the expiry is NOT set: the config lock was not taken. The client is permanent - set the expiry with expiry $_cname set $EXPIRES_DURATION."
                         _cmd_rc=1
                     elif (( _exp_set_rc == 0 )); then
                         install_expiry_cron || { log_error "Client '$_cname' created with an expiry, but the auto-removal cron was NOT installed - the expired client will not be removed automatically."; _cmd_rc=1; }
