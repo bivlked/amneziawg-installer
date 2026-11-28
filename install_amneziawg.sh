@@ -5579,14 +5579,25 @@ step_uninstall() {
         log "Автоматическое подтверждение деинсталляции (--yes)."
     fi
     if [[ -z "$backup" || "$backup" =~ ^[[:space:]]*[Yy]([Ee][Ss])?[[:space:]]*$ ]]; then
-        local bf
+        local bf bk_err="" go=""
         bf="$HOME/awg_uninstall_backup_$(date +%F_%H-%M-%S).tar.gz"
         log "Создание бэкапа: $bf"
-        if tar -czf "$bf" -C / etc/amnezia "$AWG_DIR" --ignore-failed-read 2>/dev/null \
-            && chmod 600 "$bf"; then
+        # Архив рождается с правами 600 (umask), а не получает их chmod-ом после.
+        # Код tar проверяется, и архив читается обратно: неудачный бэкап раньше
+        # уходил в одну жёлтую строку, а удаление шло дальше вместе с ключами.
+        if bk_err=$( (umask 077; tar -czf "$bf" -C / etc/amnezia "$AWG_DIR" --ignore-failed-read) 2>&1 ) \
+            && tar -tzf "$bf" > /dev/null 2>&1; then
             log "Бэкап создан: $bf"
         else
-            log_warn "Бэкап не удался — проверьте $bf вручную перед продолжением"
+            rm -f "$bf"
+            bk_err=$(printf '%s\n' "$bk_err" | grep -v 'Removing leading' | tail -n 3)
+            [[ -n "$bk_err" ]] && log_warn "$bk_err"
+            if [[ "$AUTO_YES" -eq 1 ]]; then
+                die "Бэкап не создан, удаление остановлено, на сервере ничего не изменено. Освободите место или устраните причину выше и повторите, либо запустите без --yes и подтвердите удаление без бэкапа."
+            fi
+            read -rp "Бэкап не создан. Удалить всё без бэкапа? (введите 'yes'): " go < /dev/tty
+            if [[ "$go" != "yes" ]]; then log "Деинсталляция отменена, на сервере ничего не изменено."; exit 1; fi
+            log_warn "Удаление продолжается без бэкапа, как подтверждено."
         fi
     fi
     # Загружаем флаг --no-tweaks из сохранённой конфигурации

@@ -5696,14 +5696,26 @@ step_uninstall() {
         log "Auto-confirming uninstall (--yes)."
     fi
     if [[ -z "$backup" || "$backup" =~ ^[[:space:]]*[Yy]([Ee][Ss])?[[:space:]]*$ ]]; then
-        local bf
+        local bf bk_err="" go=""
         bf="$HOME/awg_uninstall_backup_$(date +%F_%H-%M-%S).tar.gz"
         log "Creating backup: $bf"
-        if tar -czf "$bf" -C / etc/amnezia "$AWG_DIR" --ignore-failed-read 2>/dev/null \
-            && chmod 600 "$bf"; then
+        # The archive is born with mode 600 (umask) instead of getting it from a
+        # chmod afterwards. The tar exit code is checked and the archive is read
+        # back: a failed backup used to be one yellow line, and the removal went
+        # on together with the keys.
+        if bk_err=$( (umask 077; tar -czf "$bf" -C / etc/amnezia "$AWG_DIR" --ignore-failed-read) 2>&1 ) \
+            && tar -tzf "$bf" > /dev/null 2>&1; then
             log "Backup created: $bf"
         else
-            log_warn "Backup failed — check $bf manually before continuing"
+            rm -f "$bf"
+            bk_err=$(printf '%s\n' "$bk_err" | grep -v 'Removing leading' | tail -n 3)
+            [[ -n "$bk_err" ]] && log_warn "$bk_err"
+            if [[ "$AUTO_YES" -eq 1 ]]; then
+                die "Backup not created, uninstall stopped, nothing on the server was changed. Free some space or fix the reason above and run it again, or run without --yes and confirm the removal without a backup."
+            fi
+            read -rp "Backup not created. Remove everything without a backup? (type 'yes'): " go < /dev/tty
+            if [[ "$go" != "yes" ]]; then log "Uninstall cancelled, nothing on the server was changed."; exit 1; fi
+            log_warn "Going on without a backup, as confirmed."
         fi
     fi
     # Load --no-tweaks flag from saved configuration
