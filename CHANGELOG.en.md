@@ -12,6 +12,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [6.3.13] - 2026-11-28
+
+**v6.3.13** - `--uninstall` leaves the server untouched when its backup fails; `manage backup` keeps the ACL on `backups/`; the `block-ru` status reads Docker rules correctly.
+
+### Fixed
+
+- `--uninstall` no longer removes the server when the backup before removal could not be created. A failed backup used to be one yellow line, and the removal went on together with the keys. Now the installer checks the `tar` exit code, reads the archive back and on a failure stops before anything is changed: with `--yes` it exits with code 1, without it it asks whether to remove everything without a backup and goes on only after `yes`. The reason `tar` gave is shown, a half-written archive is removed, and a file already at the archive path is not overwritten. The archive is created with mode 600 right away. `tar` exit code 1 (a file changed while it was read, a cron log for one) with an archive that reads back counts as success, and `tar` warnings are shown on success too.
+- `manage backup` keeps the ACL on `/root/awg/backups/` ([#256](https://github.com/bivlked/amneziawg-installer/issues/256)). The directory gets mode 700 only when it is created, and the archive is created with the right mode at once (umask 077) instead of a `chmod` afterwards: a `chmod` on a file or directory with an ACL recomputes the mask and turns the named entries off. Without an ACL the archive is `600` as before; with a default ACL on the directory the ACL sets the archive mode, so a separate user such as a bot needs traversal of the parent directories, read access to `backups/` and a default ACL for new archives: `setfacl -m u:NAME:x /root /root/awg`, `setfacl -m u:NAME:rx /root/awg/backups`, `setfacl -d -m u:NAME:r /root/awg/backups`. If the archive path is already taken, the backup refuses and leaves the file alone.
+- `manage block-ru` on a server with Docker no longer says after a reboot that the block is not in force. dockerd starts after `awg-block-ru` and puts its `DOCKER-USER` and `DOCKER-FORWARD` jumps on top of FORWARD. The status now judges the rules above ours by what they hold, not by the chain name: a rule only for Docker bridges (`docker0`, `br-...`), DROP, REJECT and a jump into a chain made only of such rules let no VPN client through. Everything else still warns: ACCEPT, a rule of your own in any chain, `DOCKER-USER` included, a negated match, a missing chain. The `rule_first` field of `--json` means the same: nothing above the rule can let clients through.
+
+### Documentation
+
+- README and both install guides: what `--uninstall` does when the backup could not be created.
+
 ## [6.3.12] - 2026-11-27
 
 **v6.3.12** - exit code 1 for an unfinished install, so automation with `--no-reboot` can tell it from a finished one; `manage block-ru update` keeps a fresh list over the release snapshot.
@@ -2418,7 +2432,8 @@ Major security and reliability update after several consecutive code audits. The
 - Diagnostic report (`--diagnostic`).
 - Full uninstall (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.12...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.13...HEAD
+[6.3.13]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.12...v6.3.13
 [6.3.12]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.11...v6.3.12
 [6.3.11]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.10...v6.3.11
 [6.3.10]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.9...v6.3.10

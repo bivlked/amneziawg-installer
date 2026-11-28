@@ -8,8 +8,8 @@ fi
 # ==============================================================================
 # Скрипт для установки и настройки AmneziaWG 3.x (3.1 по умолчанию; 2.0 по флагу, а также на ядрах старее 6.7 и на 32-битном ARM) на Ubuntu/Debian серверах
 # Автор: @bivlked
-# Версия: 6.3.12
-# Дата: 2026-11-27
+# Версия: 6.3.13
+# Дата: 2026-11-28
 # Репозиторий: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
@@ -39,7 +39,7 @@ _awg_ensure_sbin_path() {
 }
 _awg_ensure_sbin_path
 
-SCRIPT_VERSION="6.3.12"
+SCRIPT_VERSION="6.3.13"
 AWG_DIR="/root/awg"
 CONFIG_FILE="$AWG_DIR/awgsetup_cfg.init"
 STATE_FILE="$AWG_DIR/setup_state"
@@ -69,8 +69,8 @@ MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
 # Проверяются в step5_download_scripts() после curl.
 # Если AWG_BRANCH переопределён (не v$SCRIPT_VERSION), проверка пропускается.
 # Формат: sha256sum output (hex, 64 chars).
-COMMON_SCRIPT_SHA256="4bffc460594480a783b69576d68af82c45c84b4eaca0685744eb034ad95adc91"
-MANAGE_SCRIPT_SHA256="4148ba924508f4669298a3cbe2d56f32c89987a6aad9d0f38d4e4dc9c0126c22"
+COMMON_SCRIPT_SHA256="1af5531a37054e0942da898f6d31c29c7874618c3fbf819d7d19e81f99589612"
+MANAGE_SCRIPT_SHA256="522acf2da6cecd6a12bb7893e24a17484e174605c1db41267d21d50dc3168540"
 
 # Пин модуля для ядер старее 6.7 без готового пакета (H0, 31 jul 2026). Модуль
 # из PPA там не используется (см. _kernel_supports_awg3): модуль собирается из
@@ -5579,14 +5579,38 @@ step_uninstall() {
         log "Автоматическое подтверждение деинсталляции (--yes)."
     fi
     if [[ -z "$backup" || "$backup" =~ ^[[:space:]]*[Yy]([Ee][Ss])?[[:space:]]*$ ]]; then
-        local bf
+        local bf bk_err="" bk_rb="" bk_rc=0 bk_ok=0 go=""
         bf="$HOME/awg_uninstall_backup_$(date +%F_%H-%M-%S).tar.gz"
         log "Создание бэкапа: $bf"
-        if tar -czf "$bf" -C / etc/amnezia "$AWG_DIR" --ignore-failed-read 2>/dev/null \
-            && chmod 600 "$bf"; then
-            log "Бэкап создан: $bf"
+        # Архив рождается с правами 600 (umask), а не получает их chmod-ом после;
+        # поэтому чужой файл на этом пути не переписывается: он сохранил бы свои права.
+        # Код tar проверяется, и архив читается обратно: неудачный бэкап раньше
+        # уходил в одну жёлтую строку, а удаление шло дальше вместе с ключами.
+        if [[ -e "$bf" || -L "$bf" ]]; then
+            bk_err="Путь бэкапа уже занят: $bf"
         else
-            log_warn "Бэкап не удался — проверьте $bf вручную перед продолжением"
+            bk_err=$( (umask 077; tar -czf "$bf" -C / etc/amnezia "$AWG_DIR" --ignore-failed-read) 2>&1 ) || bk_rc=$?
+            # Код 1 у GNU tar: файл менялся во время чтения (например, expiry.log
+            # от cron). Архив при этом цел, решает чтение обратно.
+            if (( bk_rc <= 1 )) && bk_rb=$(tar -tzf "$bf" 2>&1 > /dev/null); then
+                bk_ok=1
+            else
+                rm -f "$bf"
+                bk_err="$bk_rb"$'\n'"$bk_err"
+            fi
+            bk_err=$(printf '%s\n' "$bk_err" | grep -vF -e 'Removing leading' -e "\`/'" | grep . | head -n 3)
+        fi
+        if (( bk_ok )); then
+            log "Бэкап создан: $bf"
+            [[ -n "$bk_err" ]] && log_warn "tar предупредил при создании бэкапа, проверьте, всё ли в архиве:"$'\n'"$bk_err"
+        else
+            [[ -n "$bk_err" ]] && log_warn "$bk_err"
+            if [[ "$AUTO_YES" -eq 1 ]]; then
+                die "Бэкап не создан, удаление остановлено, на сервере ничего не изменено. Освободите место или устраните причину выше и повторите, либо запустите без --yes и подтвердите удаление без бэкапа."
+            fi
+            read -rp "Бэкап не создан. Удалить всё без бэкапа? (введите 'yes'): " go < /dev/tty
+            if [[ "$go" != "yes" ]]; then log "Деинсталляция отменена, на сервере ничего не изменено."; exit 1; fi
+            log_warn "Удаление продолжается без бэкапа, как подтверждено."
         fi
     fi
     # Загружаем флаг --no-tweaks из сохранённой конфигурации

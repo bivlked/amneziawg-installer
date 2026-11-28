@@ -93,7 +93,12 @@ case "$op" in
         n=$(grep -nxF -- "$*" "$F" | head -1 | cut -d: -f1)
         [[ -n "$n" ]] || exit 1
         sed -i "${n}d" "$F" ;;
-    -S) echo "-P FORWARD DROP"; sed 's/^/-A /' "$F" ;;
+    -S) # another chain: its rules in $CALLS.chain.<name>, no file = no chain
+        if [[ -n "${1:-}" && "$1" != FORWARD ]]; then
+            [[ -e "$CALLS.chain.$1" ]] || exit 1
+            echo "-N $1"; sed "s/^/-A $1 /" "$CALLS.chain.$1"; exit 0
+        fi
+        echo "-P FORWARD DROP"; sed 's/^/-A /' "$F" ;;
 esac
 STUB
     # ipset: every set is a file of entries.
@@ -863,6 +868,180 @@ _status_not_first() {
 @test "block-ru status: a rule pushed down is reported, the block does not look fine" {
     command -v jq >/dev/null || skip "jq not available"
     each_manage _status_not_first
+}
+
+# Docker on the server (v6.3.13): dockerd starts after awg-block-ru and puts its
+# own jumps on top of FORWARD. Status judges every rule above ours by what it
+# holds, never by the chain name: a non-negated docker0/br-* match, DROP,
+# REJECT, RETURN inside a subchain and a jump into a chain made only of such
+# rules cannot let a client through to a Russian address. Anything else must
+# still warn: ACCEPT, a rule of the user in any chain, a negated bridge match, a
+# missing chain, RETURN in FORWARD itself, a bridge name hidden in a comment.
+
+# _status_with <manage> <rules file content> : on, then FORWARD as given, then status
+_status_with() {
+    manage "$1" block-ru on
+    [ "$status" -eq 0 ] || return 1
+    printf '%s' "$2" > "$CALLS.fw"
+    manage "$1" block-ru --json
+    [ "$status" -eq 0 ] || return 1
+    json="$output"
+}
+
+# _docker29_chains : the chains Docker 29.1 creates (measured on a stand 28 nov)
+_docker29_chains() {
+    : > "$CALLS.chain.DOCKER-USER"
+    printf -- '%s\n' '-j DOCKER-CT' '-j DOCKER-INTERNAL' '-j DOCKER-BRIDGE' '-i docker0 -j ACCEPT' \
+        > "$CALLS.chain.DOCKER-FORWARD"
+    printf -- '%s\n' '-o docker0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT' > "$CALLS.chain.DOCKER-CT"
+    : > "$CALLS.chain.DOCKER-INTERNAL"
+    printf -- '%s\n' '-o docker0 -j DOCKER' > "$CALLS.chain.DOCKER-BRIDGE"
+}
+
+# _in_force <manage> <what> : the rule counts as first and the block as in force
+_in_force() {
+    [ "$(jq -r '.rule_first' <<< "$json")" = "true" ] || { echo "$1 ($2): '$json'"; return 1; }
+    [ "$(jq -r '.in_force' <<< "$json")" = "true" ] || { echo "$1 ($2): '$json'"; return 1; }
+    [[ "$stderr" != *"restart awg-block-ru"* ]] || { echo "$1 ($2): false alarm: $stderr"; return 1; }
+}
+
+_docker29_above() {
+    _docker29_chains
+    _status_with "$1" "$(printf 'FORWARD -j DOCKER-USER\nFORWARD -j DOCKER-FORWARD\n%s\nFORWARD -i awg0 -o awg0 -j DROP\nFORWARD -i awg0 -j ACCEPT\n' "$RULE")
+" || return 1
+    _in_force "$1" "docker 29" || return 1
+    # DOCKER-USER with the RETURN older dockerd writes is the same
+    printf -- '-j RETURN\n' > "$CALLS.chain.DOCKER-USER"
+    manage "$1" block-ru --json
+    [ "$status" -eq 0 ] || return 1
+    json="$output"
+    _in_force "$1" "DOCKER-USER with RETURN" || return 1
+    # client isolation (DROP) above the rule lets nothing through either
+    _status_with "$1" "$(printf 'FORWARD -j DOCKER-USER\nFORWARD -i awg0 -o awg0 -j DROP\n%s\n' "$RULE")
+" || return 1
+    _in_force "$1" "DROP above"
+}
+@test "block-ru status: Docker 29 rules above the rule are no reason for alarm" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _docker29_above
+}
+
+_docker_old_above() {
+    printf -- '-j RETURN\n' > "$CALLS.chain.DOCKER-USER"
+    printf -- '%s\n' '-i docker0 ! -o docker0 -j DOCKER-ISOLATION-STAGE-2' '-j RETURN' \
+        > "$CALLS.chain.DOCKER-ISOLATION-STAGE-1"
+    _status_with "$1" "$(printf '%s\n' \
+        'FORWARD -j DOCKER-USER' \
+        'FORWARD -j DOCKER-ISOLATION-STAGE-1' \
+        'FORWARD -o docker0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT' \
+        'FORWARD -o docker0 -j DOCKER' \
+        'FORWARD -i docker0 ! -o docker0 -j ACCEPT' \
+        'FORWARD -i docker0 -o docker0 -j ACCEPT' \
+        'FORWARD -o br-1a2b3c4d5e6f -j DOCKER' \
+        "$RULE" \
+        'FORWARD -i awg0 -j ACCEPT')
+" || return 1
+    _in_force "$1" "older docker"
+}
+@test "block-ru status: the older Docker layout above the rule is no reason for alarm" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _docker_old_above
+}
+
+# _still_warns <manage> <what> : the rule is not counted first, status warns
+_still_warns() {
+    [ "$(jq -r '.rule_first' <<< "$json")" = "false" ] || { echo "$1 ($2): '$json'"; return 1; }
+    [ "$(jq -r '.in_force' <<< "$json")" = "false" ] || { echo "$1 ($2): '$json'"; return 1; }
+    [[ "$stderr" == *"systemctl restart awg-block-ru"* ]] || { echo "$1 ($2): no warning: $stderr"; return 1; }
+}
+
+_passing_rules_warn() {
+    _docker29_chains
+    # the real order after awg0 restarts under Docker: harmless jumps, then the
+    # ACCEPT from PostUp, then the rule
+    _status_with "$1" "$(printf 'FORWARD -j DOCKER-USER\nFORWARD -j DOCKER-FORWARD\nFORWARD -i awg0 -j ACCEPT\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "ACCEPT below the docker jumps" || return 1
+    _status_with "$1" "$(printf 'FORWARD -j DOCKER-USER\nFORWARD -i awg0 -j ACCEPT\nFORWARD -j DOCKER-FORWARD\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "ACCEPT between the docker jumps" || return 1
+    # a rule of the user in DOCKER-USER
+    printf -- '-i awg0 -j ACCEPT\n-j RETURN\n' > "$CALLS.chain.DOCKER-USER"
+    _status_with "$1" "$(printf 'FORWARD -j DOCKER-USER\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "DOCKER-USER rule" || return 1
+    # someone else's ACCEPT inside DOCKER-FORWARD: the chain name proves nothing
+    _docker29_chains
+    printf -- '-i awg0 -j ACCEPT\n' >> "$CALLS.chain.DOCKER-FORWARD"
+    _status_with "$1" "$(printf 'FORWARD -j DOCKER-FORWARD\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "ACCEPT inside DOCKER-FORWARD" || return 1
+    # the same one level deeper
+    _docker29_chains
+    printf -- '-i awg0 -j ACCEPT\n' >> "$CALLS.chain.DOCKER-INTERNAL"
+    _status_with "$1" "$(printf 'FORWARD -j DOCKER-FORWARD\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "ACCEPT in a nested chain" || return 1
+    # the jump is there but the chain is not
+    rm -f "$CALLS.chain.DOCKER-USER"
+    _status_with "$1" "$(printf 'FORWARD -j DOCKER-USER\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "no DOCKER-USER chain" || return 1
+    # a negated bridge match takes everything that is not docker0
+    _status_with "$1" "$(printf 'FORWARD ! -o docker0 -j ACCEPT\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "negated match" || return 1
+    # a bridge name inside a comment is no bridge match
+    _status_with "$1" "$(printf 'FORWARD -i awg0 -m comment --comment "allow -o docker0 traffic" -j ACCEPT\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "bridge name in a comment" || return 1
+    # RETURN in FORWARD itself hands the packet to the chain policy
+    _status_with "$1" "$(printf 'FORWARD -i awg0 -j RETURN\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "RETURN in FORWARD" || return 1
+    # goto from FORWARD itself never comes back to the rule below it, even
+    # when the chain it goes to holds only RETURN
+    printf -- '-j RETURN
+' > "$CALLS.chain.MY-GOTO"
+    _status_with "$1" "$(printf 'FORWARD -i awg0 -g MY-GOTO
+%s
+' "$RULE")
+" || return 1
+    _still_warns "$1" "goto from FORWARD" || return 1
+    # a goto inside a subchain reached by -j returns to FORWARD: harmless
+    printf -- '-g MY-GOTO
+' > "$CALLS.chain.MY-JUMP"
+    _status_with "$1" "$(printf 'FORWARD -j MY-JUMP
+%s
+' "$RULE")
+" || return 1
+    _in_force "$1" "goto inside a subchain" || return 1
+    # a chain whose name iptables prints in quotes is still judged, not lost
+    printf -- '-j ACCEPT
+' > "$CALLS.chain.\"PASS\""
+    _status_with "$1" "$(printf 'FORWARD -i awg0 -j "PASS"
+%s
+' "$RULE")
+" || return 1
+    _still_warns "$1" "quoted chain name" || return 1
+    # a bridge name in a quoted value other than a comment proves nothing either
+    _status_with "$1" "$(printf 'FORWARD -i awg0 -m string --string " -o docker0 " --algo bm -j ACCEPT
+%s
+' "$RULE")
+" || return 1
+    _still_warns "$1" "bridge name in a quoted value" || return 1
+    # a target word inside a quoted value is not the target of the rule
+    _status_with "$1" "$(printf 'FORWARD -i awg0 -m string --string " -j DROP " --algo bm -j ACCEPT\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "target word in a quoted value" || return 1
+    # a built-in target that is not DROP or REJECT
+    _status_with "$1" "$(printf 'FORWARD -i awg0 -j LOG\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "LOG target"
+}
+@test "block-ru status: rules above that can pass clients still warn, with Docker too" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _passing_rules_warn
 }
 
 _extra_out_of_range() {

@@ -195,6 +195,7 @@ sudo bash ./install_amneziawg_en.sh --uninstall
 ```
 
 What `--uninstall` does:
+- first writes the archive `/root/awg_uninstall_backup_<date>.tar.gz` (unless you decline it); if the archive cannot be written or read back, it stops before anything else: with `--yes` it exits with an error, without it it asks whether to remove everything without a backup;
 - stops and disables `awg-quick@awg0`, unloads the module, and removes the `amneziawg-ensure-module` unit, hook and log;
 - purges `amneziawg-dkms`, `amneziawg-tools` and `qrencode`, plus `fail2ban` only if the installer added it;
 - on ARM, purges the prebuilt module package `amneziawg-kmod-*` (if that fails, it prints the command to remove it by hand);

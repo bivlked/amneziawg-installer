@@ -8,8 +8,8 @@ fi
 # ==============================================================================
 # AmneziaWG 3.x (3.1 by default; 2.0 by flag and on kernels older than 6.7 and on 32-bit ARM) installation and configuration script for Ubuntu/Debian servers
 # Author: @bivlked
-# Version: 6.3.12
-# Date: 2026-11-27
+# Version: 6.3.13
+# Date: 2026-11-28
 # Repository: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
@@ -40,7 +40,7 @@ _awg_ensure_sbin_path() {
 }
 _awg_ensure_sbin_path
 
-SCRIPT_VERSION="6.3.12"
+SCRIPT_VERSION="6.3.13"
 
 AWG_DIR="/root/awg"
 CONFIG_FILE="$AWG_DIR/awgsetup_cfg.init"
@@ -71,8 +71,8 @@ MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
 # Verified in step5_download_scripts() after curl.
 # Verification is skipped when AWG_BRANCH is overridden (test branch).
 # Format: sha256sum output (hex, 64 chars).
-COMMON_SCRIPT_SHA256="bda074e398c10ce7ea711d7db7e323f8ba523e13490e43993bd610aaca84a8b7"
-MANAGE_SCRIPT_SHA256="3dca0aff9a31f8e45bd5addb65d78a0ee0360cbcf873251e297b393950a92d64"
+COMMON_SCRIPT_SHA256="2e4fad69c4b993e32a63d6335d26235a743c965d6d33fc22f8a29e1f68633460"
+MANAGE_SCRIPT_SHA256="e07f56ae091fb3c8467ad70c3ce437e901a22529a5e8228c0b15af022bf3e405"
 
 # Module pin for kernels older than 6.7 with no prebuilt (H0, 31 jul 2026). The
 # PPA module is not used there (see _kernel_supports_awg3); the module is built
@@ -5696,14 +5696,39 @@ step_uninstall() {
         log "Auto-confirming uninstall (--yes)."
     fi
     if [[ -z "$backup" || "$backup" =~ ^[[:space:]]*[Yy]([Ee][Ss])?[[:space:]]*$ ]]; then
-        local bf
+        local bf bk_err="" bk_rb="" bk_rc=0 bk_ok=0 go=""
         bf="$HOME/awg_uninstall_backup_$(date +%F_%H-%M-%S).tar.gz"
         log "Creating backup: $bf"
-        if tar -czf "$bf" -C / etc/amnezia "$AWG_DIR" --ignore-failed-read 2>/dev/null \
-            && chmod 600 "$bf"; then
-            log "Backup created: $bf"
+        # The archive is born with mode 600 (umask) instead of getting it from a
+        # chmod afterwards, so a file already at this path is not overwritten: it
+        # would keep its own mode. The tar exit code is checked and the archive is
+        # read back: a failed backup used to be one yellow line, and the removal
+        # went on together with the keys.
+        if [[ -e "$bf" || -L "$bf" ]]; then
+            bk_err="Backup path is already taken: $bf"
         else
-            log_warn "Backup failed — check $bf manually before continuing"
+            bk_err=$( (umask 077; tar -czf "$bf" -C / etc/amnezia "$AWG_DIR" --ignore-failed-read) 2>&1 ) || bk_rc=$?
+            # GNU tar exit code 1: a file changed while it was read (expiry.log
+            # from cron, for one). The archive is whole, reading it back decides.
+            if (( bk_rc <= 1 )) && bk_rb=$(tar -tzf "$bf" 2>&1 > /dev/null); then
+                bk_ok=1
+            else
+                rm -f "$bf"
+                bk_err="$bk_rb"$'\n'"$bk_err"
+            fi
+            bk_err=$(printf '%s\n' "$bk_err" | grep -vF -e 'Removing leading' -e "\`/'" | grep . | head -n 3)
+        fi
+        if (( bk_ok )); then
+            log "Backup created: $bf"
+            [[ -n "$bk_err" ]] && log_warn "tar warned while creating the backup, check that the archive holds everything:"$'\n'"$bk_err"
+        else
+            [[ -n "$bk_err" ]] && log_warn "$bk_err"
+            if [[ "$AUTO_YES" -eq 1 ]]; then
+                die "Backup not created, uninstall stopped, nothing on the server was changed. Free some space or fix the reason above and run it again, or run without --yes and confirm the removal without a backup."
+            fi
+            read -rp "Backup not created. Remove everything without a backup? (type 'yes'): " go < /dev/tty
+            if [[ "$go" != "yes" ]]; then log "Uninstall cancelled, nothing on the server was changed."; exit 1; fi
+            log_warn "Going on without a backup, as confirmed."
         fi
     fi
     # Load --no-tweaks flag from saved configuration

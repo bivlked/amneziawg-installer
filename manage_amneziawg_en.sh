@@ -8,14 +8,14 @@ fi
 # ==============================================================================
 # AmneziaWG 3.x and 2.0 peer management script
 # Author: @bivlked
-# Version: 6.3.12
-# Date: 2026-11-27
+# Version: 6.3.13
+# Date: 2026-11-28
 # Repository: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
 # --- Safe mode and Constants ---
 # shellcheck disable=SC2034
-SCRIPT_VERSION="6.3.12"
+SCRIPT_VERSION="6.3.13"
 set -o pipefail
 # awg show colours its labels when WG_COLOR_MODE=always is in the environment,
 # even into a pipe. The secrets filter then does not recognise "header
@@ -531,13 +531,20 @@ _backup_configs_nolock() {
     done
     log "Creating backup..."
     local bd="$AWG_DIR/backups"
-    mkdir -p "$bd" || die "mkdir error $bd"
-    chmod 700 "$bd" 2>/dev/null
+    # Mode 700 only when the directory is created: a chmod on an existing one
+    # with an ACL recomputes the mask and turns the named entries off (issue #256).
+    if [[ ! -d "$bd" ]]; then
+        mkdir -m 700 "$bd" || die "mkdir error $bd"
+    fi
     local ts bf td
     # Millisecond precision in the timestamp prevents collisions on rapid-fire
     # backups (e.g. regen → backup → modify → backup within the same second).
     ts=$(date +%F_%H-%M-%S.%3N)
     bf="$bd/awg_backup_${ts}.tar.gz"
+    # tar would overwrite a file at this path and leave it its old mode.
+    if [[ -e "$bf" || -L "$bf" ]]; then
+        die "Backup path is already taken: $bf. Remove that file or try again later."
+    fi
     manage_mktempdir_var td || die "Failed to create temp directory"
 
     mkdir -p "$td/server" "$td/clients" "$td/keys"
@@ -665,10 +672,12 @@ _backup_configs_nolock() {
         fi
     fi
 
-    tar -czf "$bf" -C "$td" . || { rm -rf "$td"; die "tar error $bf"; }
+    # The archive is born under umask 077: 600 without an ACL, and with a default
+    # ACL on backups/ the ACL sets the mode. A chmod after tar would reset its
+    # mask (issue #256).
+    ( umask 077; tar -czf "$bf" -C "$td" . ) || { rm -rf "$td"; rm -f "$bf"; die "tar error $bf"; }
     log_debug "tar: archive created $bf"
     rm -rf "$td"
-    chmod 600 "$bf" || log_warn "chmod error on backup"
 
     # Keep maximum 10 backups (unless --no-prune)
     if [[ "$no_prune" -eq 0 ]]; then
@@ -4358,6 +4367,60 @@ _br_need_ipset() {
     return 1
 }
 
+# A rule above ours that cannot let a VPN client out. dockerd starts after
+# awg-block-ru and puts its own jumps on top of FORWARD, so rules are judged by
+# what they hold, not by the chain name:
+# - a rule with a non-negated -i or -o of a Docker bridge (docker0, br-<12 hex>)
+#   only touches container traffic;
+# - DROP and REJECT let no client through, RETURN from a subchain goes back to
+#   FORWARD;
+# - a jump to a user chain is harmless when every rule in it is (depth up to 4).
+# Anything else, ACCEPT, built-in targets and RETURN in FORWARD itself included,
+# is taken as able to let clients through. Comments are cut before parsing.
+_br_rule_inert() {
+    local r="$1" depth="$2" kind="" t="" re_br='(^|[^!]) -[io] (docker0|br-[0-9a-f]{12})( |$)'
+    # Quoted values (comments, --string, names) are replaced by an empty "":
+    # neither a bridge nor a target is looked for inside them. The target is the
+    # last -j or -g of the line, as iptables -S prints it; a quoted target stays ""
+    # and, as an unknown chain, counts as unsafe.
+    r=$(sed -E 's/"([^"\\]|\\.)*"/""/g; s/ --comment [^ ]+//g' <<< "$r")
+    [[ "$r" =~ $re_br ]] && return 0
+    read -r kind t <<< "$(sed -nE 's/.* -([jg]) ([^ ]+).*/\1 \2/p' <<< "$r")"
+    [[ -n "$t" ]] || return 0
+    # A goto from FORWARD itself never comes back: after the chain the packet gets the policy.
+    [[ "$kind" == g ]] && (( depth == 0 )) && return 1
+    case "$t" in
+        DROP|REJECT) return 0 ;;
+        RETURN) (( depth > 0 )); return ;;
+    esac
+    (( depth < 4 )) || return 1
+    _br_chain_inert "$t" $((depth + 1))
+}
+
+_br_chain_inert() {
+    local c="$1" depth="$2" out r
+    out=$(iptables -w 10 -S "$c" 2> /dev/null) || return 1
+    while IFS= read -r r; do
+        [[ "$r" == "-A $c "* ]] || continue
+        _br_rule_inert "${r#"-A $c"}" "$depth" || return 1
+    done <<< "$out"
+    return 0
+}
+
+# The rule is first in substance: above it FORWARD holds nothing that can let
+# clients through.
+_br_rule_first() {
+    local want r out
+    want="-A $(_br_rule)"
+    out=$(iptables -w 10 -S FORWARD 2> /dev/null) || return 1
+    while IFS= read -r r; do
+        [[ "$r" == "-A FORWARD "* ]] || continue
+        [[ "$r" == "$want" ]] && return 0
+        _br_rule_inert "${r#"-A FORWARD"}" 0 || return 1
+    done <<< "$out"
+    return 1
+}
+
 # Sets _br_en, _br_act, _br_rule, _br_first, _br_force (true/false), _br_n
 # (networks in the set) and _br_why (why an enabled block is not in force).
 # The block is in force only when all hold at once: the unit is enabled and
@@ -4369,7 +4432,8 @@ _br_state() {
     # shellcheck disable=SC2046  # the rule is split into words on purpose
     if command -v iptables > /dev/null 2>&1 && iptables -w 10 -C $(_br_rule) 2> /dev/null; then _br_rule=true; fi
     # The rule is there but not first: the ACCEPT from PostUp above it lets clients through.
-    if [[ "$_br_rule" == true && "$(iptables -w 10 -S FORWARD 2> /dev/null | sed -n 2p)" == "-A $(_br_rule)" ]]; then _br_first=true; fi
+    # Harmless rules above it do no harm (_br_rule_inert).
+    if [[ "$_br_rule" == true ]] && _br_rule_first; then _br_first=true; fi
     if command -v ipset > /dev/null 2>&1; then
         _br_n=$(ipset list "$_BR_SET" 2> /dev/null | awk -F': ' '/^Number of entries/ {print $2; exit}')
     fi

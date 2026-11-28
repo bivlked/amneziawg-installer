@@ -8,14 +8,14 @@ fi
 # ==============================================================================
 # Скрипт для управления пользователями (пирами) AmneziaWG 3.x и 2.0
 # Автор: @bivlked
-# Версия: 6.3.12
-# Дата: 2026-11-27
+# Версия: 6.3.13
+# Дата: 2026-11-28
 # Репозиторий: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
 # --- Безопасный режим и Константы ---
 # shellcheck disable=SC2034
-SCRIPT_VERSION="6.3.12"
+SCRIPT_VERSION="6.3.13"
 set -o pipefail
 # awg show раскрашивает подписи, если в окружении WG_COLOR_MODE=always, даже при
 # выводе в канал. Тогда фильтр секретов не узнаёт «header protection key» и
@@ -525,13 +525,20 @@ _backup_configs_nolock() {
     done
     log "Создание бэкапа..."
     local bd="$AWG_DIR/backups"
-    mkdir -p "$bd" || die "Ошибка mkdir $bd"
-    chmod 700 "$bd" 2>/dev/null
+    # Режим 700 только при создании: chmod на существующем каталоге с ACL
+    # пересчитывает маску и гасит именованные записи (issue #256).
+    if [[ ! -d "$bd" ]]; then
+        mkdir -m 700 "$bd" || die "Ошибка mkdir $bd"
+    fi
     local ts bf td
     # Миллисекундная точность в timestamp защищает от collision при rapid-fire
     # backup'ах (например, regen → backup → modify → backup в одной секунде).
     ts=$(date +%F_%H-%M-%S.%3N)
     bf="$bd/awg_backup_${ts}.tar.gz"
+    # Файл на этом пути tar переписал бы, оставив ему прежние права.
+    if [[ -e "$bf" || -L "$bf" ]]; then
+        die "Путь бэкапа уже занят: $bf. Уберите этот файл или повторите позже."
+    fi
     manage_mktempdir_var td || die "Ошибка создания временной директории"
 
     mkdir -p "$td/server" "$td/clients" "$td/keys"
@@ -657,10 +664,11 @@ _backup_configs_nolock() {
         fi
     fi
 
-    tar -czf "$bf" -C "$td" . || { rm -rf "$td"; die "Ошибка tar $bf"; }
+    # Архив рождается под umask 077: без ACL это 600, а при default ACL на
+    # backups/ права задаёт ACL. chmod после tar сбросил бы её маску (issue #256).
+    ( umask 077; tar -czf "$bf" -C "$td" . ) || { rm -rf "$td"; rm -f "$bf"; die "Ошибка tar $bf"; }
     log_debug "tar: архив создан $bf"
     rm -rf "$td"
-    chmod 600 "$bf" || log_warn "Ошибка chmod бэкапа"
 
     # Оставляем максимум 10 бэкапов (кроме режима --no-prune)
     if [[ "$no_prune" -eq 0 ]]; then
@@ -4301,6 +4309,60 @@ _br_need_ipset() {
     return 1
 }
 
+# Правило выше нашего, которое не может пропустить клиента VPN наружу. dockerd
+# стартует позже awg-block-ru и ставит свои переходы на верх FORWARD, поэтому
+# правила судятся по содержимому, а не по имени цепочки:
+# - правило с -i или -o моста Docker (docker0, br-<12 hex>) без отрицания касается
+#   только трафика контейнеров;
+# - DROP и REJECT клиента не пропускают, RETURN из подцепочки возвращает в FORWARD;
+# - переход в пользовательскую цепочку безвреден, если безвредны все её правила
+#   (глубина до 4).
+# Всё остальное, в том числе ACCEPT, встроенные цели и RETURN в самой FORWARD,
+# считается способным пропустить клиентов. Комментарии вырезаются до разбора.
+_br_rule_inert() {
+    local r="$1" depth="$2" kind="" t="" re_br='(^|[^!]) -[io] (docker0|br-[0-9a-f]{12})( |$)'
+    # Значения в кавычках (комментарии, --string, имена) заменяются пустыми "":
+    # ни мост, ни цель внутри них не ищутся. Цель - последний -j или -g строки,
+    # как его печатает iptables -S; цель в кавычках остаётся "" и, как неизвестная
+    # цепочка, считается опасной.
+    r=$(sed -E 's/"([^"\\]|\\.)*"/""/g; s/ --comment [^ ]+//g' <<< "$r")
+    [[ "$r" =~ $re_br ]] && return 0
+    read -r kind t <<< "$(sed -nE 's/.* -([jg]) ([^ ]+).*/\1 \2/p' <<< "$r")"
+    [[ -n "$t" ]] || return 0
+    # goto из самой FORWARD назад не возвращается: пакет после цепочки получает политику.
+    [[ "$kind" == g ]] && (( depth == 0 )) && return 1
+    case "$t" in
+        DROP|REJECT) return 0 ;;
+        RETURN) (( depth > 0 )); return ;;
+    esac
+    (( depth < 4 )) || return 1
+    _br_chain_inert "$t" $((depth + 1))
+}
+
+_br_chain_inert() {
+    local c="$1" depth="$2" out r
+    out=$(iptables -w 10 -S "$c" 2> /dev/null) || return 1
+    while IFS= read -r r; do
+        [[ "$r" == "-A $c "* ]] || continue
+        _br_rule_inert "${r#"-A $c"}" "$depth" || return 1
+    done <<< "$out"
+    return 0
+}
+
+# Правило стоит первым по существу: выше него в FORWARD нет ничего, что может
+# пропустить клиентов.
+_br_rule_first() {
+    local want r out
+    want="-A $(_br_rule)"
+    out=$(iptables -w 10 -S FORWARD 2> /dev/null) || return 1
+    while IFS= read -r r; do
+        [[ "$r" == "-A FORWARD "* ]] || continue
+        [[ "$r" == "$want" ]] && return 0
+        _br_rule_inert "${r#"-A FORWARD"}" 0 || return 1
+    done <<< "$out"
+    return 1
+}
+
 # Заполняет _br_en, _br_act, _br_rule, _br_first, _br_force (true/false), _br_n
 # (число сетей в наборе) и _br_why (почему включённый запрет не действует).
 # Действует запрет, только если всё сразу: юнит включён и запущен, правило есть
@@ -4312,7 +4374,8 @@ _br_state() {
     # shellcheck disable=SC2046  # правило намеренно делится на слова
     if command -v iptables > /dev/null 2>&1 && iptables -w 10 -C $(_br_rule) 2> /dev/null; then _br_rule=true; fi
     # Правило есть, но не первое: ACCEPT из PostUp выше него пропускает клиентов.
-    if [[ "$_br_rule" == true && "$(iptables -w 10 -S FORWARD 2> /dev/null | sed -n 2p)" == "-A $(_br_rule)" ]]; then _br_first=true; fi
+    # Безвредные правила выше него не мешают (_br_rule_inert).
+    if [[ "$_br_rule" == true ]] && _br_rule_first; then _br_first=true; fi
     if command -v ipset > /dev/null 2>&1; then
         _br_n=$(ipset list "$_BR_SET" 2> /dev/null | awk -F': ' '/^Number of entries/ {print $2; exit}')
     fi
