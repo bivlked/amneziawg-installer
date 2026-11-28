@@ -4309,33 +4309,51 @@ _br_need_ipset() {
     return 1
 }
 
-# Правило Docker выше нашего, которое не может пропустить клиента VPN наружу.
-# dockerd стартует позже awg-block-ru и ставит свои переходы на верх FORWARD.
-# Переход в DOCKER-USER безвреден, пока в цепочке нет ничего, кроме RETURN;
-# DOCKER-FORWARD и цепочка изоляции работают только с мостами Docker, как и
-# правила с -i/-o docker0 или br-* без отрицания.
-_br_docker_inert() {
-    local r="$1" u re='(^|[^!]) -[io] (docker0|br-[0-9a-f]+)( |$)'
-    case "$r" in
-        "-A FORWARD -j DOCKER-FORWARD"|"-A FORWARD -j DOCKER-ISOLATION-STAGE-1") return 0 ;;
-        "-A FORWARD -j DOCKER-USER")
-            u=$(iptables -w 10 -S DOCKER-USER 2> /dev/null) || return 1
-            ! grep -qvxE -- '-N DOCKER-USER|-A DOCKER-USER -j RETURN' <<< "$u"
-            return ;;
+# Правило выше нашего, которое не может пропустить клиента VPN наружу. dockerd
+# стартует позже awg-block-ru и ставит свои переходы на верх FORWARD, поэтому
+# правила судятся по содержимому, а не по имени цепочки:
+# - правило с -i или -o моста Docker (docker0, br-<12 hex>) без отрицания касается
+#   только трафика контейнеров;
+# - DROP и REJECT клиента не пропускают, RETURN из подцепочки возвращает в FORWARD;
+# - переход в пользовательскую цепочку безвреден, если безвредны все её правила
+#   (глубина до 4).
+# Всё остальное, в том числе ACCEPT, встроенные цели и RETURN в самой FORWARD,
+# считается способным пропустить клиентов. Комментарии вырезаются до разбора.
+_br_rule_inert() {
+    local r="$1" depth="$2" t re_br='(^|[^!]) -[io] (docker0|br-[0-9a-f]{12})( |$)' re_t=' -[jg] ([^ ]+)'
+    r=$(sed -E 's/"([^"\\]|\\.)*"//g; s/ --comment [^ ]+//g' <<< "$r")
+    [[ "$r" =~ $re_br ]] && return 0
+    [[ "$r" =~ $re_t ]] || return 0
+    t="${BASH_REMATCH[1]}"
+    case "$t" in
+        DROP|REJECT) return 0 ;;
+        RETURN) (( depth > 0 )); return ;;
     esac
-    [[ "$r" =~ $re ]]
+    (( depth < 4 )) || return 1
+    _br_chain_inert "$t" $((depth + 1))
 }
 
-# Правило стоит первым по существу: выше него в FORWARD нет ничего, кроме
-# безвредных правил Docker.
+_br_chain_inert() {
+    local c="$1" depth="$2" out r
+    out=$(iptables -w 10 -S "$c" 2> /dev/null) || return 1
+    while IFS= read -r r; do
+        [[ "$r" == "-A $c "* ]] || continue
+        _br_rule_inert "${r#"-A $c"}" "$depth" || return 1
+    done <<< "$out"
+    return 0
+}
+
+# Правило стоит первым по существу: выше него в FORWARD нет ничего, что может
+# пропустить клиентов.
 _br_rule_first() {
-    local want r
+    local want r out
     want="-A $(_br_rule)"
+    out=$(iptables -w 10 -S FORWARD 2> /dev/null) || return 1
     while IFS= read -r r; do
         [[ "$r" == "-A FORWARD "* ]] || continue
         [[ "$r" == "$want" ]] && return 0
-        _br_docker_inert "$r" || return 1
-    done < <(iptables -w 10 -S FORWARD 2> /dev/null)
+        _br_rule_inert "${r#"-A FORWARD"}" 0 || return 1
+    done <<< "$out"
     return 1
 }
 
@@ -4350,7 +4368,7 @@ _br_state() {
     # shellcheck disable=SC2046  # правило намеренно делится на слова
     if command -v iptables > /dev/null 2>&1 && iptables -w 10 -C $(_br_rule) 2> /dev/null; then _br_rule=true; fi
     # Правило есть, но не первое: ACCEPT из PostUp выше него пропускает клиентов.
-    # Переходы Docker выше него не мешают (_br_docker_inert).
+    # Безвредные правила выше него не мешают (_br_rule_inert).
     if [[ "$_br_rule" == true ]] && _br_rule_first; then _br_first=true; fi
     if command -v ipset > /dev/null 2>&1; then
         _br_n=$(ipset list "$_BR_SET" 2> /dev/null | awk -F': ' '/^Number of entries/ {print $2; exit}')

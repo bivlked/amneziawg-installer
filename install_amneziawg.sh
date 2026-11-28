@@ -5579,18 +5579,31 @@ step_uninstall() {
         log "Автоматическое подтверждение деинсталляции (--yes)."
     fi
     if [[ -z "$backup" || "$backup" =~ ^[[:space:]]*[Yy]([Ee][Ss])?[[:space:]]*$ ]]; then
-        local bf bk_err="" go=""
+        local bf bk_err="" bk_rb="" bk_rc=0 bk_ok=0 go=""
         bf="$HOME/awg_uninstall_backup_$(date +%F_%H-%M-%S).tar.gz"
         log "Создание бэкапа: $bf"
-        # Архив рождается с правами 600 (umask), а не получает их chmod-ом после.
+        # Архив рождается с правами 600 (umask), а не получает их chmod-ом после;
+        # поэтому чужой файл на этом пути не переписывается: он сохранил бы свои права.
         # Код tar проверяется, и архив читается обратно: неудачный бэкап раньше
         # уходил в одну жёлтую строку, а удаление шло дальше вместе с ключами.
-        if bk_err=$( (umask 077; tar -czf "$bf" -C / etc/amnezia "$AWG_DIR" --ignore-failed-read) 2>&1 ) \
-            && tar -tzf "$bf" > /dev/null 2>&1; then
-            log "Бэкап создан: $bf"
+        if [[ -e "$bf" || -L "$bf" ]]; then
+            bk_err="Путь бэкапа уже занят: $bf"
         else
-            rm -f "$bf"
-            bk_err=$(printf '%s\n' "$bk_err" | grep -v 'Removing leading' | tail -n 3)
+            bk_err=$( (umask 077; tar -czf "$bf" -C / etc/amnezia "$AWG_DIR" --ignore-failed-read) 2>&1 ) || bk_rc=$?
+            # Код 1 у GNU tar: файл менялся во время чтения (например, expiry.log
+            # от cron). Архив при этом цел, решает чтение обратно.
+            if (( bk_rc <= 1 )) && bk_rb=$(tar -tzf "$bf" 2>&1 > /dev/null); then
+                bk_ok=1
+            else
+                rm -f "$bf"
+                bk_err+=$'\n'"$bk_rb"
+            fi
+            bk_err=$(printf '%s\n' "$bk_err" | grep -vF -e 'Removing leading' -e "\`/'" | grep . | head -n 3)
+        fi
+        if (( bk_ok )); then
+            log "Бэкап создан: $bf"
+            [[ -n "$bk_err" ]] && log_warn "tar предупредил при создании бэкапа, проверьте, всё ли в архиве:"$'\n'"$bk_err"
+        else
             [[ -n "$bk_err" ]] && log_warn "$bk_err"
             if [[ "$AUTO_YES" -eq 1 ]]; then
                 die "Бэкап не создан, удаление остановлено, на сервере ничего не изменено. Освободите место или устраните причину выше и повторите, либо запустите без --yes и подтвердите удаление без бэкапа."

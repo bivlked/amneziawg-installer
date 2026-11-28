@@ -4367,33 +4367,51 @@ _br_need_ipset() {
     return 1
 }
 
-# A Docker rule above ours that cannot let a VPN client out. dockerd starts
-# after awg-block-ru and puts its own jumps on top of FORWARD. The jump to
-# DOCKER-USER is harmless while that chain holds nothing but RETURN;
-# DOCKER-FORWARD and the isolation chain deal only with Docker bridges, and so
-# do rules with a non-negated -i/-o docker0 or br-*.
-_br_docker_inert() {
-    local r="$1" u re='(^|[^!]) -[io] (docker0|br-[0-9a-f]+)( |$)'
-    case "$r" in
-        "-A FORWARD -j DOCKER-FORWARD"|"-A FORWARD -j DOCKER-ISOLATION-STAGE-1") return 0 ;;
-        "-A FORWARD -j DOCKER-USER")
-            u=$(iptables -w 10 -S DOCKER-USER 2> /dev/null) || return 1
-            ! grep -qvxE -- '-N DOCKER-USER|-A DOCKER-USER -j RETURN' <<< "$u"
-            return ;;
+# A rule above ours that cannot let a VPN client out. dockerd starts after
+# awg-block-ru and puts its own jumps on top of FORWARD, so rules are judged by
+# what they hold, not by the chain name:
+# - a rule with a non-negated -i or -o of a Docker bridge (docker0, br-<12 hex>)
+#   only touches container traffic;
+# - DROP and REJECT let no client through, RETURN from a subchain goes back to
+#   FORWARD;
+# - a jump to a user chain is harmless when every rule in it is (depth up to 4).
+# Anything else, ACCEPT, built-in targets and RETURN in FORWARD itself included,
+# is taken as able to let clients through. Comments are cut before parsing.
+_br_rule_inert() {
+    local r="$1" depth="$2" t re_br='(^|[^!]) -[io] (docker0|br-[0-9a-f]{12})( |$)' re_t=' -[jg] ([^ ]+)'
+    r=$(sed -E 's/"([^"\\]|\\.)*"//g; s/ --comment [^ ]+//g' <<< "$r")
+    [[ "$r" =~ $re_br ]] && return 0
+    [[ "$r" =~ $re_t ]] || return 0
+    t="${BASH_REMATCH[1]}"
+    case "$t" in
+        DROP|REJECT) return 0 ;;
+        RETURN) (( depth > 0 )); return ;;
     esac
-    [[ "$r" =~ $re ]]
+    (( depth < 4 )) || return 1
+    _br_chain_inert "$t" $((depth + 1))
 }
 
-# The rule is first in substance: above it FORWARD holds nothing but harmless
-# Docker rules.
+_br_chain_inert() {
+    local c="$1" depth="$2" out r
+    out=$(iptables -w 10 -S "$c" 2> /dev/null) || return 1
+    while IFS= read -r r; do
+        [[ "$r" == "-A $c "* ]] || continue
+        _br_rule_inert "${r#"-A $c"}" "$depth" || return 1
+    done <<< "$out"
+    return 0
+}
+
+# The rule is first in substance: above it FORWARD holds nothing that can let
+# clients through.
 _br_rule_first() {
-    local want r
+    local want r out
     want="-A $(_br_rule)"
+    out=$(iptables -w 10 -S FORWARD 2> /dev/null) || return 1
     while IFS= read -r r; do
         [[ "$r" == "-A FORWARD "* ]] || continue
         [[ "$r" == "$want" ]] && return 0
-        _br_docker_inert "$r" || return 1
-    done < <(iptables -w 10 -S FORWARD 2> /dev/null)
+        _br_rule_inert "${r#"-A FORWARD"}" 0 || return 1
+    done <<< "$out"
     return 1
 }
 
@@ -4408,7 +4426,7 @@ _br_state() {
     # shellcheck disable=SC2046  # the rule is split into words on purpose
     if command -v iptables > /dev/null 2>&1 && iptables -w 10 -C $(_br_rule) 2> /dev/null; then _br_rule=true; fi
     # The rule is there but not first: the ACCEPT from PostUp above it lets clients through.
-    # Docker jumps above it do no harm (_br_docker_inert).
+    # Harmless rules above it do no harm (_br_rule_inert).
     if [[ "$_br_rule" == true ]] && _br_rule_first; then _br_first=true; fi
     if command -v ipset > /dev/null 2>&1; then
         _br_n=$(ipset list "$_BR_SET" 2> /dev/null | awk -F': ' '/^Number of entries/ {print $2; exit}')

@@ -5696,19 +5696,32 @@ step_uninstall() {
         log "Auto-confirming uninstall (--yes)."
     fi
     if [[ -z "$backup" || "$backup" =~ ^[[:space:]]*[Yy]([Ee][Ss])?[[:space:]]*$ ]]; then
-        local bf bk_err="" go=""
+        local bf bk_err="" bk_rb="" bk_rc=0 bk_ok=0 go=""
         bf="$HOME/awg_uninstall_backup_$(date +%F_%H-%M-%S).tar.gz"
         log "Creating backup: $bf"
         # The archive is born with mode 600 (umask) instead of getting it from a
-        # chmod afterwards. The tar exit code is checked and the archive is read
-        # back: a failed backup used to be one yellow line, and the removal went
-        # on together with the keys.
-        if bk_err=$( (umask 077; tar -czf "$bf" -C / etc/amnezia "$AWG_DIR" --ignore-failed-read) 2>&1 ) \
-            && tar -tzf "$bf" > /dev/null 2>&1; then
-            log "Backup created: $bf"
+        # chmod afterwards, so a file already at this path is not overwritten: it
+        # would keep its own mode. The tar exit code is checked and the archive is
+        # read back: a failed backup used to be one yellow line, and the removal
+        # went on together with the keys.
+        if [[ -e "$bf" || -L "$bf" ]]; then
+            bk_err="Backup path is already taken: $bf"
         else
-            rm -f "$bf"
-            bk_err=$(printf '%s\n' "$bk_err" | grep -v 'Removing leading' | tail -n 3)
+            bk_err=$( (umask 077; tar -czf "$bf" -C / etc/amnezia "$AWG_DIR" --ignore-failed-read) 2>&1 ) || bk_rc=$?
+            # GNU tar exit code 1: a file changed while it was read (expiry.log
+            # from cron, for one). The archive is whole, reading it back decides.
+            if (( bk_rc <= 1 )) && bk_rb=$(tar -tzf "$bf" 2>&1 > /dev/null); then
+                bk_ok=1
+            else
+                rm -f "$bf"
+                bk_err+=$'\n'"$bk_rb"
+            fi
+            bk_err=$(printf '%s\n' "$bk_err" | grep -vF -e 'Removing leading' -e "\`/'" | grep . | head -n 3)
+        fi
+        if (( bk_ok )); then
+            log "Backup created: $bf"
+            [[ -n "$bk_err" ]] && log_warn "tar warned while creating the backup, check that the archive holds everything:"$'\n'"$bk_err"
+        else
             [[ -n "$bk_err" ]] && log_warn "$bk_err"
             if [[ "$AUTO_YES" -eq 1 ]]; then
                 die "Backup not created, uninstall stopped, nothing on the server was changed. Free some space or fix the reason above and run it again, or run without --yes and confirm the removal without a backup."

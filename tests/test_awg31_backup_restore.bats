@@ -445,8 +445,30 @@ STUB
     [[ "$output$stderr" == *"$taken"* ]] || { echo "no path named" >&2; return 1; }
     [ "$(cat "$taken")" = old ]
     [ "$(_mode "$taken")" = 644 ]
+    # a dangling link counts as taken too: tar would write through it
+    rm -f "$taken"; ln -s "$TEST_DIR/target" "$taken"
+    _m "$s" backup
+    _fail
+    [ ! -e "$TEST_DIR/target" ] || { echo "wrote through the link" >&2; return 1; }
 }
 @test "backup refuses an archive path that is already taken and leaves the file alone" { _both _b_path_taken; }
+
+_b_tar_fail_cleans() {
+    local s="$1" real_tar
+    _make_20
+    real_tar=$(PATH=/usr/bin:/bin command -v tar)
+    # tar that leaves half an archive and fails, as on a full disk
+    cat > "$TEST_DIR/bin/tar" << STUB
+#!/bin/bash
+if [[ "\$1" == -czf ]]; then printf partial > "\$2"; echo "tar: write error" >&2; exit 2; fi
+exec "$real_tar" "\$@"
+STUB
+    chmod +x "$TEST_DIR/bin/tar"
+    _m "$s" backup
+    _fail
+    [ "$(_nbackups)" -eq 0 ] || { echo "a partial archive is left in backups/" >&2; return 1; }
+}
+@test "backup that tar fails to write leaves no partial archive in backups/" { _both _b_tar_fail_cleans; }
 
 # ------------------------------------------------------------------ restore
 
