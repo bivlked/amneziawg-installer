@@ -1030,6 +1030,10 @@ _passing_rules_warn() {
 ' "$RULE")
 " || return 1
     _still_warns "$1" "bridge name in a quoted value" || return 1
+    # a target word inside a quoted value is not the target of the rule
+    _status_with "$1" "$(printf 'FORWARD -i awg0 -m string --string " -j DROP " --algo bm -j ACCEPT\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "target word in a quoted value" || return 1
     # a built-in target that is not DROP or REJECT
     _status_with "$1" "$(printf 'FORWARD -i awg0 -j LOG\n%s\n' "$RULE")
 " || return 1

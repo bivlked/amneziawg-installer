@@ -4378,16 +4378,17 @@ _br_need_ipset() {
 # Anything else, ACCEPT, built-in targets and RETURN in FORWARD itself included,
 # is taken as able to let clients through. Comments are cut before parsing.
 _br_rule_inert() {
-    local r="$1" depth="$2" t nq re_br='(^|[^!]) -[io] (docker0|br-[0-9a-f]{12})( |$)' re_t=' -[jg] ([^ ]+)'
-    # The bridge is looked for with every quoted value cut, the target with
-    # only the comment cut: a chain name can be quoted too.
-    nq=$(sed -E 's/"([^"\\]|\\.)*"//g; s/ --comment [^ ]+//g' <<< "$r")
-    r=$(sed -E 's/ --comment "([^"\\]|\\.)*"//g; s/ --comment [^ ]+//g' <<< "$r")
-    [[ "$nq" =~ $re_br ]] && return 0
-    [[ "$r" =~ $re_t ]] || return 0
-    t="${BASH_REMATCH[1]}"
+    local r="$1" depth="$2" kind="" t="" re_br='(^|[^!]) -[io] (docker0|br-[0-9a-f]{12})( |$)'
+    # Quoted values (comments, --string, names) are replaced by an empty "":
+    # neither a bridge nor a target is looked for inside them. The target is the
+    # last -j or -g of the line, as iptables -S prints it; a quoted target stays ""
+    # and, as an unknown chain, counts as unsafe.
+    r=$(sed -E 's/"([^"\\]|\\.)*"/""/g; s/ --comment [^ ]+//g' <<< "$r")
+    [[ "$r" =~ $re_br ]] && return 0
+    read -r kind t <<< "$(sed -nE 's/.* -([jg]) ([^ ]+).*/\1 \2/p' <<< "$r")"
+    [[ -n "$t" ]] || return 0
     # A goto from FORWARD itself never comes back: after the chain the packet gets the policy.
-    [[ "$r" == *" -g "* ]] && (( depth == 0 )) && return 1
+    [[ "$kind" == g ]] && (( depth == 0 )) && return 1
     case "$t" in
         DROP|REJECT) return 0 ;;
         RETURN) (( depth > 0 )); return ;;
