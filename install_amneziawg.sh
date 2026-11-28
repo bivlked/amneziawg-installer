@@ -5596,7 +5596,7 @@ step_uninstall() {
                 bk_ok=1
             else
                 rm -f "$bf"
-                bk_err+=$'\n'"$bk_rb"
+                bk_err="$bk_rb"$'\n'"$bk_err"
             fi
             bk_err=$(printf '%s\n' "$bk_err" | grep -vF -e 'Removing leading' -e "\`/'" | grep . | head -n 3)
         fi

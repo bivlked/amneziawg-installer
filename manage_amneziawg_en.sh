@@ -4378,11 +4378,16 @@ _br_need_ipset() {
 # Anything else, ACCEPT, built-in targets and RETURN in FORWARD itself included,
 # is taken as able to let clients through. Comments are cut before parsing.
 _br_rule_inert() {
-    local r="$1" depth="$2" t re_br='(^|[^!]) -[io] (docker0|br-[0-9a-f]{12})( |$)' re_t=' -[jg] ([^ ]+)'
-    r=$(sed -E 's/"([^"\\]|\\.)*"//g; s/ --comment [^ ]+//g' <<< "$r")
-    [[ "$r" =~ $re_br ]] && return 0
+    local r="$1" depth="$2" t nq re_br='(^|[^!]) -[io] (docker0|br-[0-9a-f]{12})( |$)' re_t=' -[jg] ([^ ]+)'
+    # The bridge is looked for with every quoted value cut, the target with
+    # only the comment cut: a chain name can be quoted too.
+    nq=$(sed -E 's/"([^"\\]|\\.)*"//g; s/ --comment [^ ]+//g' <<< "$r")
+    r=$(sed -E 's/ --comment "([^"\\]|\\.)*"//g; s/ --comment [^ ]+//g' <<< "$r")
+    [[ "$nq" =~ $re_br ]] && return 0
     [[ "$r" =~ $re_t ]] || return 0
     t="${BASH_REMATCH[1]}"
+    # A goto from FORWARD itself never comes back: after the chain the packet gets the policy.
+    [[ "$r" == *" -g "* ]] && (( depth == 0 )) && return 1
     case "$t" in
         DROP|REJECT) return 0 ;;
         RETURN) (( depth > 0 )); return ;;

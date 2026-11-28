@@ -999,6 +999,37 @@ _passing_rules_warn() {
     _status_with "$1" "$(printf 'FORWARD -i awg0 -j RETURN\n%s\n' "$RULE")
 " || return 1
     _still_warns "$1" "RETURN in FORWARD" || return 1
+    # goto from FORWARD itself never comes back to the rule below it, even
+    # when the chain it goes to holds only RETURN
+    printf -- '-j RETURN
+' > "$CALLS.chain.MY-GOTO"
+    _status_with "$1" "$(printf 'FORWARD -i awg0 -g MY-GOTO
+%s
+' "$RULE")
+" || return 1
+    _still_warns "$1" "goto from FORWARD" || return 1
+    # a goto inside a subchain reached by -j returns to FORWARD: harmless
+    printf -- '-g MY-GOTO
+' > "$CALLS.chain.MY-JUMP"
+    _status_with "$1" "$(printf 'FORWARD -j MY-JUMP
+%s
+' "$RULE")
+" || return 1
+    _in_force "$1" "goto inside a subchain" || return 1
+    # a chain whose name iptables prints in quotes is still judged, not lost
+    printf -- '-j ACCEPT
+' > "$CALLS.chain.\"PASS\""
+    _status_with "$1" "$(printf 'FORWARD -i awg0 -j "PASS"
+%s
+' "$RULE")
+" || return 1
+    _still_warns "$1" "quoted chain name" || return 1
+    # a bridge name in a quoted value other than a comment proves nothing either
+    _status_with "$1" "$(printf 'FORWARD -i awg0 -m string --string " -o docker0 " --algo bm -j ACCEPT
+%s
+' "$RULE")
+" || return 1
+    _still_warns "$1" "bridge name in a quoted value" || return 1
     # a built-in target that is not DROP or REJECT
     _status_with "$1" "$(printf 'FORWARD -i awg0 -j LOG\n%s\n' "$RULE")
 " || return 1
