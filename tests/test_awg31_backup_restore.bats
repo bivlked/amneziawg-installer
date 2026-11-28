@@ -362,6 +362,92 @@ _b_20_no_key() {
 }
 @test "backup on 2.0 carries no server_hpk.key" { _both _b_20_no_key; }
 
+# ------------------------------------------------- backup permissions (#256)
+# Modes are set when a thing is created, never by a chmod afterwards: a chmod
+# on a file or directory with a POSIX ACL recomputes the mask from the group
+# bits and silently turns the named entries off. So backups/ gets 700 only when
+# backup creates it, an existing backups/ keeps the mode and the ACL its owner
+# gave it, and the archive is born under umask 077 (600 without an ACL; with a
+# default ACL on backups/ the ACL decides, by POSIX). A path that is already
+# taken is refused: tar would reuse the old file and keep its old mode.
+
+_b_new_dir_modes() {
+    local s="$1" b
+    _make_20
+    rm -rf "$A/backups"
+    b=$(umask 022; _backup "$s")
+    [ -n "$b" ]
+    [ "$(_mode "$A/backups")" = 700 ] || { echo "backups/ $(_mode "$A/backups")" >&2; return 1; }
+    [ "$(_mode "$b")" = 600 ] || { echo "archive $(_mode "$b")" >&2; return 1; }
+}
+@test "backup into a new working directory: backups/ 700, archive 600" { _both _b_new_dir_modes; }
+
+_b_existing_dir_kept() {
+    local s="$1" b
+    _make_20
+    mkdir -p "$A/backups"
+    chmod 750 "$A/backups"
+    b=$(umask 022; _backup "$s")
+    [ -n "$b" ]
+    [ "$(_mode "$A/backups")" = 750 ] || { echo "backups/ became $(_mode "$A/backups")" >&2; return 1; }
+    [ "$(_mode "$b")" = 600 ] || { echo "archive $(_mode "$b")" >&2; return 1; }
+}
+@test "backup keeps the mode of an existing backups/" { _both _b_existing_dir_kept; }
+
+# _acl_ok : setfacl works on the sandbox file system
+_acl_ok() {
+    command -v setfacl > /dev/null && command -v getfacl > /dev/null || return 1
+    : > "$TEST_DIR/acl-probe" && setfacl -m u:65534:r "$TEST_DIR/acl-probe" 2> /dev/null
+}
+
+_b_default_acl_kept() {
+    local s="$1" b acl
+    _make_20
+    mkdir -p "$A/backups"
+    chmod 700 "$A/backups"
+    setfacl -m u:65534:rx "$A/backups"
+    setfacl -d -m u:65534:r "$A/backups"
+    b=$(umask 022; _backup "$s")
+    [ -n "$b" ]
+    # the directory entry is still in force: its mask was not reset
+    acl=$(getfacl -n "$A/backups" 2> /dev/null)
+    [[ "$acl" == *"user:65534:r-x"* ]] || { echo "$acl" >&2; return 1; }
+    _nope '[[ "$acl" == *"#effective:"* ]]'
+    # the archive inherited the entry, and it is in force too
+    acl=$(getfacl -n "$b" 2> /dev/null)
+    [[ "$acl" == *"user:65534:r--"* ]] || { echo "$acl" >&2; return 1; }
+    _nope '[[ "$acl" == *"#effective:"* ]]'
+    # no access for others in any case
+    [[ "$acl" == *"other::---"* ]] || { echo "$acl" >&2; return 1; }
+}
+@test "backup keeps a default ACL on backups/ in force, for the directory and the archive" {
+    _acl_ok || skip "setfacl is not available or the file system has no ACL"
+    _both _b_default_acl_kept
+}
+
+_b_path_taken() {
+    local s="$1" real_date taken
+    _make_20
+    mkdir -p "$A/backups"
+    real_date=$(PATH=/usr/bin:/bin command -v date)
+    # the archive name is built from date +%F_%H-%M-%S.%3N: freeze it
+    cat > "$TEST_DIR/bin/date" << STUB
+#!/bin/bash
+[[ "\$1" == "+%F_%H-%M-%S.%3N" ]] && { echo 2026-11-28_12-00-00.000; exit 0; }
+exec "$real_date" "\$@"
+STUB
+    chmod +x "$TEST_DIR/bin/date"
+    taken="$A/backups/awg_backup_2026-11-28_12-00-00.000.tar.gz"
+    printf 'old\n' > "$taken"
+    chmod 644 "$taken"
+    _m "$s" backup
+    _fail
+    [[ "$output$stderr" == *"$taken"* ]] || { echo "no path named" >&2; return 1; }
+    [ "$(cat "$taken")" = old ]
+    [ "$(_mode "$taken")" = 644 ]
+}
+@test "backup refuses an archive path that is already taken and leaves the file alone" { _both _b_path_taken; }
+
 # ------------------------------------------------------------------ restore
 
 _r_31_roundtrip() {

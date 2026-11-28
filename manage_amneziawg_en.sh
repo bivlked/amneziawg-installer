@@ -531,13 +531,20 @@ _backup_configs_nolock() {
     done
     log "Creating backup..."
     local bd="$AWG_DIR/backups"
-    mkdir -p "$bd" || die "mkdir error $bd"
-    chmod 700 "$bd" 2>/dev/null
+    # Mode 700 only when the directory is created: a chmod on an existing one
+    # with an ACL recomputes the mask and turns the named entries off (issue #256).
+    if [[ ! -d "$bd" ]]; then
+        mkdir -m 700 "$bd" || die "mkdir error $bd"
+    fi
     local ts bf td
     # Millisecond precision in the timestamp prevents collisions on rapid-fire
     # backups (e.g. regen → backup → modify → backup within the same second).
     ts=$(date +%F_%H-%M-%S.%3N)
     bf="$bd/awg_backup_${ts}.tar.gz"
+    # tar would overwrite a file at this path and leave it its old mode.
+    if [[ -e "$bf" || -L "$bf" ]]; then
+        die "Backup path is already taken: $bf. Remove that file or try again later."
+    fi
     manage_mktempdir_var td || die "Failed to create temp directory"
 
     mkdir -p "$td/server" "$td/clients" "$td/keys"
@@ -665,10 +672,12 @@ _backup_configs_nolock() {
         fi
     fi
 
-    tar -czf "$bf" -C "$td" . || { rm -rf "$td"; die "tar error $bf"; }
+    # The archive is born under umask 077: 600 without an ACL, and with a default
+    # ACL on backups/ the ACL sets the mode. A chmod after tar would reset its
+    # mask (issue #256).
+    ( umask 077; tar -czf "$bf" -C "$td" . ) || { rm -rf "$td"; rm -f "$bf"; die "tar error $bf"; }
     log_debug "tar: archive created $bf"
     rm -rf "$td"
-    chmod 600 "$bf" || log_warn "chmod error on backup"
 
     # Keep maximum 10 backups (unless --no-prune)
     if [[ "$no_prune" -eq 0 ]]; then
@@ -4358,6 +4367,36 @@ _br_need_ipset() {
     return 1
 }
 
+# A Docker rule above ours that cannot let a VPN client out. dockerd starts
+# after awg-block-ru and puts its own jumps on top of FORWARD. The jump to
+# DOCKER-USER is harmless while that chain holds nothing but RETURN;
+# DOCKER-FORWARD and the isolation chain deal only with Docker bridges, and so
+# do rules with a non-negated -i/-o docker0 or br-*.
+_br_docker_inert() {
+    local r="$1" u re='(^|[^!]) -[io] (docker0|br-[0-9a-f]+)( |$)'
+    case "$r" in
+        "-A FORWARD -j DOCKER-FORWARD"|"-A FORWARD -j DOCKER-ISOLATION-STAGE-1") return 0 ;;
+        "-A FORWARD -j DOCKER-USER")
+            u=$(iptables -w 10 -S DOCKER-USER 2> /dev/null) || return 1
+            ! grep -qvxE -- '-N DOCKER-USER|-A DOCKER-USER -j RETURN' <<< "$u"
+            return ;;
+    esac
+    [[ "$r" =~ $re ]]
+}
+
+# The rule is first in substance: above it FORWARD holds nothing but harmless
+# Docker rules.
+_br_rule_first() {
+    local want r
+    want="-A $(_br_rule)"
+    while IFS= read -r r; do
+        [[ "$r" == "-A FORWARD "* ]] || continue
+        [[ "$r" == "$want" ]] && return 0
+        _br_docker_inert "$r" || return 1
+    done < <(iptables -w 10 -S FORWARD 2> /dev/null)
+    return 1
+}
+
 # Sets _br_en, _br_act, _br_rule, _br_first, _br_force (true/false), _br_n
 # (networks in the set) and _br_why (why an enabled block is not in force).
 # The block is in force only when all hold at once: the unit is enabled and
@@ -4369,7 +4408,8 @@ _br_state() {
     # shellcheck disable=SC2046  # the rule is split into words on purpose
     if command -v iptables > /dev/null 2>&1 && iptables -w 10 -C $(_br_rule) 2> /dev/null; then _br_rule=true; fi
     # The rule is there but not first: the ACCEPT from PostUp above it lets clients through.
-    if [[ "$_br_rule" == true && "$(iptables -w 10 -S FORWARD 2> /dev/null | sed -n 2p)" == "-A $(_br_rule)" ]]; then _br_first=true; fi
+    # Docker jumps above it do no harm (_br_docker_inert).
+    if [[ "$_br_rule" == true ]] && _br_rule_first; then _br_first=true; fi
     if command -v ipset > /dev/null 2>&1; then
         _br_n=$(ipset list "$_BR_SET" 2> /dev/null | awk -F': ' '/^Number of entries/ {print $2; exit}')
     fi

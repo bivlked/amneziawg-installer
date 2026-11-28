@@ -525,13 +525,20 @@ _backup_configs_nolock() {
     done
     log "Создание бэкапа..."
     local bd="$AWG_DIR/backups"
-    mkdir -p "$bd" || die "Ошибка mkdir $bd"
-    chmod 700 "$bd" 2>/dev/null
+    # Режим 700 только при создании: chmod на существующем каталоге с ACL
+    # пересчитывает маску и гасит именованные записи (issue #256).
+    if [[ ! -d "$bd" ]]; then
+        mkdir -m 700 "$bd" || die "Ошибка mkdir $bd"
+    fi
     local ts bf td
     # Миллисекундная точность в timestamp защищает от collision при rapid-fire
     # backup'ах (например, regen → backup → modify → backup в одной секунде).
     ts=$(date +%F_%H-%M-%S.%3N)
     bf="$bd/awg_backup_${ts}.tar.gz"
+    # Файл на этом пути tar переписал бы, оставив ему прежние права.
+    if [[ -e "$bf" || -L "$bf" ]]; then
+        die "Путь бэкапа уже занят: $bf. Уберите этот файл или повторите позже."
+    fi
     manage_mktempdir_var td || die "Ошибка создания временной директории"
 
     mkdir -p "$td/server" "$td/clients" "$td/keys"
@@ -657,10 +664,11 @@ _backup_configs_nolock() {
         fi
     fi
 
-    tar -czf "$bf" -C "$td" . || { rm -rf "$td"; die "Ошибка tar $bf"; }
+    # Архив рождается под umask 077: без ACL это 600, а при default ACL на
+    # backups/ права задаёт ACL. chmod после tar сбросил бы её маску (issue #256).
+    ( umask 077; tar -czf "$bf" -C "$td" . ) || { rm -rf "$td"; rm -f "$bf"; die "Ошибка tar $bf"; }
     log_debug "tar: архив создан $bf"
     rm -rf "$td"
-    chmod 600 "$bf" || log_warn "Ошибка chmod бэкапа"
 
     # Оставляем максимум 10 бэкапов (кроме режима --no-prune)
     if [[ "$no_prune" -eq 0 ]]; then
@@ -4301,6 +4309,36 @@ _br_need_ipset() {
     return 1
 }
 
+# Правило Docker выше нашего, которое не может пропустить клиента VPN наружу.
+# dockerd стартует позже awg-block-ru и ставит свои переходы на верх FORWARD.
+# Переход в DOCKER-USER безвреден, пока в цепочке нет ничего, кроме RETURN;
+# DOCKER-FORWARD и цепочка изоляции работают только с мостами Docker, как и
+# правила с -i/-o docker0 или br-* без отрицания.
+_br_docker_inert() {
+    local r="$1" u re='(^|[^!]) -[io] (docker0|br-[0-9a-f]+)( |$)'
+    case "$r" in
+        "-A FORWARD -j DOCKER-FORWARD"|"-A FORWARD -j DOCKER-ISOLATION-STAGE-1") return 0 ;;
+        "-A FORWARD -j DOCKER-USER")
+            u=$(iptables -w 10 -S DOCKER-USER 2> /dev/null) || return 1
+            ! grep -qvxE -- '-N DOCKER-USER|-A DOCKER-USER -j RETURN' <<< "$u"
+            return ;;
+    esac
+    [[ "$r" =~ $re ]]
+}
+
+# Правило стоит первым по существу: выше него в FORWARD нет ничего, кроме
+# безвредных правил Docker.
+_br_rule_first() {
+    local want r
+    want="-A $(_br_rule)"
+    while IFS= read -r r; do
+        [[ "$r" == "-A FORWARD "* ]] || continue
+        [[ "$r" == "$want" ]] && return 0
+        _br_docker_inert "$r" || return 1
+    done < <(iptables -w 10 -S FORWARD 2> /dev/null)
+    return 1
+}
+
 # Заполняет _br_en, _br_act, _br_rule, _br_first, _br_force (true/false), _br_n
 # (число сетей в наборе) и _br_why (почему включённый запрет не действует).
 # Действует запрет, только если всё сразу: юнит включён и запущен, правило есть
@@ -4312,7 +4350,8 @@ _br_state() {
     # shellcheck disable=SC2046  # правило намеренно делится на слова
     if command -v iptables > /dev/null 2>&1 && iptables -w 10 -C $(_br_rule) 2> /dev/null; then _br_rule=true; fi
     # Правило есть, но не первое: ACCEPT из PostUp выше него пропускает клиентов.
-    if [[ "$_br_rule" == true && "$(iptables -w 10 -S FORWARD 2> /dev/null | sed -n 2p)" == "-A $(_br_rule)" ]]; then _br_first=true; fi
+    # Переходы Docker выше него не мешают (_br_docker_inert).
+    if [[ "$_br_rule" == true ]] && _br_rule_first; then _br_first=true; fi
     if command -v ipset > /dev/null 2>&1; then
         _br_n=$(ipset list "$_BR_SET" 2> /dev/null | awk -F': ' '/^Number of entries/ {print $2; exit}')
     fi

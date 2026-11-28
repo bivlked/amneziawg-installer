@@ -93,7 +93,12 @@ case "$op" in
         n=$(grep -nxF -- "$*" "$F" | head -1 | cut -d: -f1)
         [[ -n "$n" ]] || exit 1
         sed -i "${n}d" "$F" ;;
-    -S) echo "-P FORWARD DROP"; sed 's/^/-A /' "$F" ;;
+    -S) # another chain: its rules in $CALLS.chain.<name>, no file = no chain
+        if [[ -n "${1:-}" && "$1" != FORWARD ]]; then
+            [[ -e "$CALLS.chain.$1" ]] || exit 1
+            echo "-N $1"; sed "s/^/-A $1 /" "$CALLS.chain.$1"; exit 0
+        fi
+        echo "-P FORWARD DROP"; sed 's/^/-A /' "$F" ;;
 esac
 STUB
     # ipset: every set is a file of entries.
@@ -863,6 +868,95 @@ _status_not_first() {
 @test "block-ru status: a rule pushed down is reported, the block does not look fine" {
     command -v jq >/dev/null || skip "jq not available"
     each_manage _status_not_first
+}
+
+# Docker on the server (v6.3.13): dockerd starts after awg-block-ru and puts its
+# own jumps on top of FORWARD. Those rules cannot let a client through to a
+# Russian address: DOCKER-USER holds nothing but RETURN, DOCKER-FORWARD and the
+# isolation chain only deal with docker0 and br-* bridges. Status must not cry
+# wolf about them, yet must still warn when something above can pass traffic:
+# a rule of the user in DOCKER-USER, a negated bridge match, a missing chain.
+
+# _status_with <manage> <rules file content> : on, then FORWARD as given, then status
+_status_with() {
+    manage "$1" block-ru on
+    [ "$status" -eq 0 ] || return 1
+    printf '%s' "$2" > "$CALLS.fw"
+    manage "$1" block-ru --json
+    [ "$status" -eq 0 ] || return 1
+    json="$output"
+}
+
+_docker28_above() {
+    printf -- '-j RETURN\n' > "$CALLS.chain.DOCKER-USER"
+    : > "$CALLS.chain.DOCKER-FORWARD"
+    _status_with "$1" "$(printf 'FORWARD -j DOCKER-USER\nFORWARD -j DOCKER-FORWARD\n%s\nFORWARD -i awg0 -j ACCEPT\n' "$RULE")
+" || return 1
+    [ "$(jq -r '.rule_first' <<< "$json")" = "true" ] || { echo "$1: '$json'"; return 1; }
+    [ "$(jq -r '.in_force' <<< "$json")" = "true" ] || { echo "$1: '$json'"; return 1; }
+    [[ "$stderr" != *"restart awg-block-ru"* ]] || { echo "$1: false alarm: $stderr"; return 1; }
+    # an empty DOCKER-USER (newer dockerd writes no RETURN) is the same
+    : > "$CALLS.chain.DOCKER-USER"
+    manage "$1" block-ru --json
+    [ "$(jq -r '.in_force' <<< "$output")" = "true" ] || { echo "$1: empty DOCKER-USER: '$output'"; return 1; }
+}
+@test "block-ru status: Docker 28 jumps above the rule are no reason for alarm" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _docker28_above
+}
+
+_docker_old_above() {
+    printf -- '-j RETURN\n' > "$CALLS.chain.DOCKER-USER"
+    _status_with "$1" "$(printf '%s\n' \
+        'FORWARD -j DOCKER-USER' \
+        'FORWARD -j DOCKER-ISOLATION-STAGE-1' \
+        'FORWARD -o docker0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT' \
+        'FORWARD -o docker0 -j DOCKER' \
+        'FORWARD -i docker0 ! -o docker0 -j ACCEPT' \
+        'FORWARD -i docker0 -o docker0 -j ACCEPT' \
+        'FORWARD -o br-1a2b3c4d5e6f -j DOCKER' \
+        "$RULE" \
+        'FORWARD -i awg0 -j ACCEPT')
+" || return 1
+    [ "$(jq -r '.rule_first' <<< "$json")" = "true" ] || { echo "$1: '$json'"; return 1; }
+    [ "$(jq -r '.in_force' <<< "$json")" = "true" ] || { echo "$1: '$json'"; return 1; }
+}
+@test "block-ru status: the older Docker layout above the rule is no reason for alarm" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _docker_old_above
+}
+
+# _still_warns <manage> <what> : the rule is not counted first, status warns
+_still_warns() {
+    [ "$(jq -r '.rule_first' <<< "$json")" = "false" ] || { echo "$1 ($2): '$json'"; return 1; }
+    [ "$(jq -r '.in_force' <<< "$json")" = "false" ] || { echo "$1 ($2): '$json'"; return 1; }
+    [[ "$stderr" == *"systemctl restart awg-block-ru"* ]] || { echo "$1 ($2): no warning: $stderr"; return 1; }
+}
+
+_docker_user_rule_warns() {
+    # a rule of the user in DOCKER-USER can pass the clients
+    printf -- '-i awg0 -j ACCEPT\n-j RETURN\n' > "$CALLS.chain.DOCKER-USER"
+    _status_with "$1" "$(printf 'FORWARD -j DOCKER-USER\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "DOCKER-USER rule" || return 1
+    # the jump is there but the chain is not
+    rm -f "$CALLS.chain.DOCKER-USER"
+    _status_with "$1" "$(printf 'FORWARD -j DOCKER-USER\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "no DOCKER-USER chain" || return 1
+    # a negated bridge match takes everything that is not docker0
+    _status_with "$1" "$(printf 'FORWARD ! -o docker0 -j ACCEPT\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "negated match" || return 1
+    # an unknown chain is not trusted
+    : > "$CALLS.chain.MY-CHAIN"
+    _status_with "$1" "$(printf 'FORWARD -j MY-CHAIN\n%s\n' "$RULE")
+" || return 1
+    _still_warns "$1" "unknown chain"
+}
+@test "block-ru status: rules above that can pass clients still warn, with Docker too" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _docker_user_rule_warns
 }
 
 _extra_out_of_range() {

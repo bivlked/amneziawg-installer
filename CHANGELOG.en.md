@@ -12,6 +12,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `--uninstall` no longer removes the server when the backup before removal could not be created. A failed backup used to be one yellow line, and the removal went on together with the keys. Now the installer checks the `tar` exit code, reads the archive back and on a failure stops before anything is changed: with `--yes` it exits with code 1, without it it asks whether to remove everything without a backup and goes on only after `yes`. The reason `tar` gave is shown, a half-written archive is removed. The archive is created with mode 600 right away.
+- `manage backup` keeps the ACL on `/root/awg/backups/` ([#256](https://github.com/bivlked/amneziawg-installer/issues/256)). The directory gets mode 700 only when it is created, and the archive is created with the right mode at once (umask 077) instead of a `chmod` afterwards: a `chmod` on a file or directory with an ACL recomputes the mask and turns the named entries off. Without an ACL the archive is `600` as before; with a default ACL on the directory the ACL sets the archive mode, so a separate user such as a bot needs only `setfacl -d -m u:NAME:r /root/awg/backups`. If the archive path is already taken, the backup refuses and leaves the file alone.
+- `manage block-ru` on a server with Docker no longer says after a reboot that the block is not in force. dockerd starts after `awg-block-ru` and puts its `DOCKER-USER` and `DOCKER-FORWARD` jumps on top of FORWARD; they do not let VPN clients through, and the status no longer counts them. The warning stays when something above the rule can let clients through: a rule of your own in `DOCKER-USER`, a negated match or an unknown chain. The `rule_first` field of `--json` means the same: nothing above the rule lets clients through.
+
+### Documentation
+
+- README and both install guides: what `--uninstall` does when the backup could not be created.
+
 ## [6.3.12] - 2026-11-27
 
 **v6.3.12** - exit code 1 for an unfinished install, so automation with `--no-reboot` can tell it from a finished one; `manage block-ru update` keeps a fresh list over the release snapshot.
