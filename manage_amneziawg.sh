@@ -8,14 +8,14 @@ fi
 # ==============================================================================
 # Скрипт для управления пользователями (пирами) AmneziaWG 3.x и 2.0
 # Автор: @bivlked
-# Версия: 6.3.13
-# Дата: 2026-11-28
+# Версия: 6.4.0
+# Дата: 2026-11-29
 # Репозиторий: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
 # --- Безопасный режим и Константы ---
 # shellcheck disable=SC2034
-SCRIPT_VERSION="6.3.13"
+SCRIPT_VERSION="6.4.0"
 set -o pipefail
 # awg show раскрашивает подписи, если в окружении WG_COLOR_MODE=always, даже при
 # выводе в канал. Тогда фильтр секретов не узнаёт «header protection key» и
@@ -1991,7 +1991,7 @@ check_server() {
         local _c_clients _jok=false
         _c_clients=$(grep -c '^\[Peer\]' "$SERVER_CONF_FILE" 2>/dev/null) || _c_clients=0
         [[ "$ok" -eq 1 ]] && _jok=true
-        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err}"
+        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\"}"
     fi
 
     if [[ "$ok" -eq 1 ]]; then
@@ -4573,6 +4573,174 @@ block_ru_cmd() {
     esac
 }
 
+# Срок действия существующего клиента (issue #250): показать, задать от текущего
+# момента, продлить от текущего срока, снять. Ключи, peer и конфиг клиента не
+# меняются, поэтому применять конфигурацию не нужно: срок исполняет крон
+# /etc/cron.d/awg-expiry.
+# client_expiry_cmd <имя> [show|set <срок>|extend <срок>|clear]
+client_expiry_cmd() {
+    local name="${1:-}" action="${2:-show}" dur="${3:-}"
+    local secs=0 efile lock_fd cur="" cur_state new="" now changed=false tmp
+    if (( $# > 3 )); then
+        _JSON_ERR="too many expiry arguments"
+        log_error "expiry принимает имя, действие и срок, получено лишнее: $*"
+        return 1
+    fi
+    if [[ "${CLI_ADD_EXPIRES_SEEN:-0}" == "1" ]]; then
+        _JSON_ERR="--expires works only with add"
+        log_error "--expires работает только с add. Для существующего клиента: expiry <имя> set <срок>."
+        return 1
+    fi
+    if [[ -z "$name" ]]; then
+        _JSON_ERR="client name required"
+        log_error "Не указано имя клиента: expiry <имя> [set <срок>|extend <срок>|clear]."
+        return 1
+    fi
+    validate_client_name "$name" || { _JSON_ERR="invalid client name"; return 1; }
+    case "$action" in
+        show|clear)
+            if [[ -n "$dur" ]]; then
+                _JSON_ERR="unexpected argument"
+                log_error "expiry $action не принимает срок, получено: '$dur'."
+                return 1
+            fi ;;
+        set|extend)
+            if [[ -z "$dur" ]]; then
+                _JSON_ERR="duration required"
+                log_error "Укажите срок: expiry $name $action 30d (форматы 1h, 12h, 1d, 7d, 30d, 4w)."
+                return 1
+            fi
+            secs=$(parse_duration "$dur") || { _JSON_ERR="invalid duration"; return 1; } ;;
+        *)
+            _JSON_ERR="unknown expiry action"
+            log_error "Неизвестное действие expiry: '$action' (ожидается: set, extend или clear; без действия - показать срок)."
+            return 1 ;;
+    esac
+
+    efile="${EXPIRY_DIR:-$AWG_DIR/expiry}/$name"
+    # Та же блокировка, под которой remove_peer_from_server сверяет метку перед
+    # удалением истёкшего клиента: продление не теряется, даже если крон уже
+    # решил удалять, а клиент не может исчезнуть между проверкой и записью.
+    if ! exec {lock_fd}>"${AWG_DIR}/.awg_config.lock"; then
+        _JSON_ERR="cannot open config lock"
+        log_error "Не удалось открыть блокировку конфига."
+        return 1
+    fi
+    if ! flock -x -w 30 "$lock_fd"; then
+        exec {lock_fd}>&-
+        _JSON_ERR="config lock timeout"
+        log_error "Не удалось получить блокировку конфига за 30 с."
+        return 1
+    fi
+    if [[ ! -r "$SERVER_CONF_FILE" ]]; then
+        exec {lock_fd}>&-
+        _JSON_ERR="server config unreadable"
+        log_error "Серверный конфиг $SERVER_CONF_FILE не читается."
+        return 1
+    fi
+    if ! grep -qxF "#_Name = ${name}" "$SERVER_CONF_FILE"; then
+        exec {lock_fd}>&-
+        _JSON_ERR="client not found"
+        log_error "Клиент '$name' не найден."
+        return 1
+    fi
+    # Форма значения та же, что у list_clients и check_expired_clients:
+    # каноническая десятичная запись не длиннее 15 знаков.
+    if [[ -e "$efile" || -L "$efile" ]]; then
+        cur_state=bad
+        if [[ -f "$efile" ]] && cur=$(cat "$efile" 2>/dev/null) \
+            && [[ "$cur" =~ ^(0|[1-9][0-9]*)$ && ${#cur} -le 15 ]]; then
+            cur_state=ok
+        else
+            cur=""
+        fi
+    else
+        cur_state=none
+    fi
+    now=$(date +%s)
+    case "$action" in
+        show) new="$cur" ;;
+        set) new=$((now + secs)) ;;
+        extend)
+            if [[ "$cur_state" == none ]]; then
+                exec {lock_fd}>&-
+                _JSON_ERR="client has no expiry, use set"
+                log_error "У клиента '$name' нет срока, продлевать нечего: задайте его через expiry $name set $dur."
+                return 1
+            fi
+            if [[ "$cur_state" == bad ]]; then
+                exec {lock_fd}>&-
+                _JSON_ERR="expiry unreadable, use set"
+                log_error "Метка срока клиента '$name' не читается: задайте срок заново через expiry $name set $dur."
+                return 1
+            fi
+            # Истёкший, но ещё не удалённый крон-ом клиент продлевается от
+            # текущего момента, а не от прошедшей даты.
+            if (( cur > now )); then new=$((cur + secs)); else new=$((now + secs)); fi ;;
+        clear) new="" ;;
+    esac
+    if [[ "$action" == set || "$action" == extend ]]; then
+        # Итог не длиннее 15 знаков, как требуют list_clients и крон: extend
+        # от уже длинной метки иначе записал бы значение, которое они отвергнут.
+        if (( ${#new} > 15 )); then
+            exec {lock_fd}>&-
+            _JSON_ERR="expiry too long"
+            log_error "Срок клиента '$name' после $action выходит за 15 знаков - такую метку не примут ни list, ни крон."
+            return 1
+        fi
+        # Каталог на месте метки (или ссылку на каталог) mv принял бы как цель и
+        # положил бы файл внутрь, отчитавшись успехом, а крон каталог пропускает.
+        if [[ -d "$efile" ]]; then
+            exec {lock_fd}>&-
+            _JSON_ERR="expiry stamp is a directory"
+            log_error "На месте метки срока '$name' лежит каталог $efile: уберите его вручную и задайте срок заново."
+            return 1
+        fi
+        # Временный файл - в AWG_DIR, а не в expiry/: крон перебирает expiry/*.
+        if ! mkdir -p "${efile%/*}" || ! tmp=$(awg_mktemp "$AWG_DIR") \
+            || ! printf '%s\n' "$new" > "$tmp" || ! mv -f "$tmp" "$efile"; then
+            [[ -n "${tmp:-}" ]] && rm -f "$tmp"
+            exec {lock_fd}>&-
+            _JSON_ERR="cannot write expiry"
+            log_error "Не удалось записать срок клиента '$name'."
+            return 1
+        fi
+        changed=true
+        # Крон ставится под той же блокировкой, под которой remove_client_expiry
+        # снимает его, когда меток не осталось.
+        if ! install_expiry_cron; then
+            exec {lock_fd}>&-
+            _JSON_ERR="expiry written, cron not installed"
+            log_error "Срок клиента '$name' записан, но крон автоудаления не установлен: истёкший клиент сам не удалится. Повторять команду не нужно, срок уже записан: проверьте $EXPIRY_CRON, крон поставит следующий expiry set или add --expires."
+            return 1
+        fi
+    elif [[ "$action" == clear && "$cur_state" != none ]]; then
+        remove_client_expiry "$name" locked
+        if [[ -e "$efile" || -L "$efile" ]]; then
+            exec {lock_fd}>&-
+            _JSON_ERR="cannot remove expiry"
+            log_error "Не удалось снять срок клиента '$name': метка осталась."
+            return 1
+        fi
+        changed=true
+    fi
+    exec {lock_fd}>&-
+
+    if [[ -n "$new" ]]; then
+        log "Срок действия '$name': $(date -d "@$new" '+%F %T' 2>/dev/null || echo "$new") ($(format_remaining "$new"))."
+    elif [[ "$action" == show && "$cur_state" == bad ]]; then
+        log_warn "Метка срока клиента '$name' не читается. Задайте срок заново через expiry $name set <срок> или снимите через expiry $name clear."
+    else
+        log "Клиент '$name' бессрочный."
+    fi
+    local _jnew=null _jprev=null _jerr=null
+    [[ -n "$new" ]] && _jnew="$new"
+    [[ -n "$cur" ]] && _jprev="$cur"
+    [[ "$action" == show && "$cur_state" == bad ]] && _jerr='"unreadable"'
+    json_out "{\"command\":\"expiry\",\"ok\":true,\"name\":\"$(json_escape "$name")\",\"action\":\"$action\",\"expires_at\":$_jnew,\"expires_at_error\":$_jerr,\"previous\":$_jprev,\"changed\":$changed}"
+    return 0
+}
+
 usage() {
     # C1: явный help (rc=0) -> stdout + exit 0; ошибка использования (rc!=0,
     # дефолт) -> stderr + exit 1. Явные help-вызовы передают 0, error-вызовы
@@ -4624,6 +4792,8 @@ usage() {
     echo "  exit-ip <IPv4|off>          Адрес, с которого трафик клиентов уходит в интернет (клиенты не меняются)"
     echo "  block-ru [on|off|update]    Закрыть клиентам выход на российские IPv4-адреса; без аргумента - состояние"
     echo "  modify <имя> <пар> <зн> Изменить параметр клиента"
+    echo "  expiry <имя> [set|extend <срок>|clear]  Срок клиента без смены ключей: показать, задать"
+    echo "                        от текущего момента, продлить от текущего срока, снять"
     echo "  backup                Создать бэкап"
     echo "  restore [файл]        Восстановить из бэкапа"
     echo "  check | status        Проверить состояние сервера"
@@ -4823,7 +4993,26 @@ case $COMMAND in
                     log "vpn:// URI: $AWG_DIR/${_cname}.vpnuri"
                 fi
                 if [[ -n "$EXPIRES_DURATION" ]]; then
-                    if set_client_expiry "$_cname" "$EXPIRES_DURATION"; then
+                    # Метку ставим под блокировкой конфига и только если её ещё
+                    # нет: клиент уже виден после generate_client, и expiry set
+                    # мог успеть задать ему срок - такой срок не перетираем.
+                    # Под той же блокировкой remove_client_expiry решает, снимать
+                    # ли cron, так что записанная метка его не потеряет.
+                    _exp_set_rc=0 _exp_fd=""
+                    if ! exec {_exp_fd}>"${AWG_DIR}/.awg_config.lock" || ! flock -x -w 30 "$_exp_fd"; then
+                        _exp_set_rc=3
+                    elif [[ -e "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_cname}" || -L "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_cname}" ]]; then
+                        _exp_set_rc=2
+                    else
+                        set_client_expiry "$_cname" "$EXPIRES_DURATION" || _exp_set_rc=1
+                    fi
+                    [[ -n "$_exp_fd" ]] && exec {_exp_fd}>&-
+                    if (( _exp_set_rc == 2 )); then
+                        log_warn "Срок клиента '$_cname' задала другая команда, пока шло создание - оставляю его."
+                    elif (( _exp_set_rc == 3 )); then
+                        log_error "Клиент '$_cname' создан, но срок действия НЕ установлен: блокировка конфига не получена. Клиент постоянный - задайте срок через expiry $_cname set $EXPIRES_DURATION."
+                        _cmd_rc=1
+                    elif (( _exp_set_rc == 0 )); then
                         install_expiry_cron || { log_error "Клиент '$_cname' создан со сроком, но cron автоудаления НЕ установлен - истёкший клиент сам не удалится."; _cmd_rc=1; }
                     else
                         # Формат проверен выше, значит сбой записи expiry (FS/права).
@@ -5147,6 +5336,9 @@ case $COMMAND in
         ;;
     block-ru)
         block_ru_cmd "${ARGS[@]}" || _cmd_rc=1
+        ;;
+    expiry)
+        client_expiry_cmd "${ARGS[@]}" || _cmd_rc=1
         ;;
     restart)
         log "Перезапуск сервиса..."

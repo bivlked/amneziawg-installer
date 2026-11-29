@@ -3,8 +3,8 @@
 # ==============================================================================
 # Shared function library for AmneziaWG 3.x and 2.0
 # Author: @bivlked
-# Version: 6.3.13
-# Date: 2026-11-28
+# Version: 6.4.0
+# Date: 2026-11-29
 # Repository: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 #
@@ -24,7 +24,7 @@ KEYS_DIR="${KEYS_DIR:-$AWG_DIR/keys}"
 # drifted apart (one file updated, the other not) - otherwise the mismatch shows
 # up as a "command not found" somewhere random. Bumped with the other versions.
 # shellcheck disable=SC2034  # used by the manage script after sourcing
-AWG_COMMON_VERSION="6.3.13"
+AWG_COMMON_VERSION="6.4.0"
 
 # --- Auto-cleanup of temporary files ---
 # NOTE: trap is NOT set here to avoid overwriting the caller's trap handler.
@@ -5048,7 +5048,7 @@ EOF
 }
 
 # Remove [Peer] from server config by name (with locking)
-# remove_peer_from_server <name>
+# remove_peer_from_server <name> [expected_PublicKey] [expected_expiry_stamp]
 remove_peer_from_server() {
     local name="$1"
 
@@ -5092,6 +5092,24 @@ remove_peer_from_server() {
             log_error "Peer '$name' in the config is no longer the one this operation created - not removing it"
             exec {lock_fd}>&-
             return 1
+        fi
+    fi
+    # Optional expected expiry stamp (check_expired_clients): an expired client
+    # is removed only if its expiry was not changed after the cron job read it.
+    # The expiry command writes the stamp under this same lock, so an extension
+    # made at that moment is not lost. Code 3 tells "expiry changed" from a failure.
+    if [[ -n "${3:-}" ]]; then
+        local _stamp="" _sf="${EXPIRY_DIR:-$AWG_DIR/expiry}/$name"
+        # No stamp - it was cleared, that is code 3. A stamp that exists but
+        # cannot be read is a failure, not "the expiry changed".
+        if [[ -e "$_sf" || -L "$_sf" ]] && ! _stamp=$(cat "$_sf" 2>/dev/null); then
+            log_error "The expiry stamp of '$name' cannot be read - not removing"
+            exec {lock_fd}>&-
+            return 1
+        fi
+        if [[ "$_stamp" != "$3" ]]; then
+            exec {lock_fd}>&-
+            return 3
         fi
     fi
 
@@ -6859,11 +6877,14 @@ EXPIRY_CRON="${EXPIRY_CRON:-/etc/cron.d/awg-expiry}"
 parse_duration() {
     local input="$1"
     local num unit
-    if [[ "$input" =~ ^([0-9]+)([hdw])$ ]]; then
+    # A number without a leading zero and at most six digits: bash reads a
+    # leading zero as octal (010d gave 8 days), and a long number silently
+    # wraps in 64-bit arithmetic (the expiry could land in the past).
+    if [[ "$input" =~ ^([1-9][0-9]{0,5})([hdw])$ ]]; then
         num="${BASH_REMATCH[1]}"
         unit="${BASH_REMATCH[2]}"
     else
-        log_error "Invalid duration format: '$input'. Use: 1h, 12h, 1d, 7d, 4w"
+        log_error "Invalid duration format: '$input'. Use a number from 1 to 999999 without a leading zero and h, d or w: 1h, 12h, 1d, 7d, 4w"
         return 1
     fi
     case "$unit" in
@@ -7010,16 +7031,30 @@ check_expired_clients() {
                 # (mid-restore, fs failure) is NOT a reason to wipe client
                 # artifacts - that case falls through to the warn branch and
                 # is retried later.
-                _remove_client_files "$name"
-                remove_client_expiry "$name"
-                log "Client '$name': peer is absent from the config - cleaned up orphaned artifacts and the expiry marker."
-            elif remove_peer_from_server "$name" 2>/dev/null; then
-                _remove_client_files "$name"
-                remove_client_expiry "$name"
-                log "Client '$name' removed (expired)."
-                ((removed++))
+                local _cl_rc=0
+                _expiry_cleanup_if_absent "$name" || _cl_rc=$?
+                case "$_cl_rc" in
+                    0) log "Client '$name': peer is absent from the config - cleaned up orphaned artifacts and the expiry marker." ;;
+                    2) log "Client '$name' is back in the config - leaving its artifacts and expiry alone." ;;
+                    *) log_warn "Client '$name': the config lock is busy or the config cannot be read, the cleanup of orphaned artifacts is postponed." ;;
+                esac
             else
-                log_warn "Failed to remove expired client '$name'."
+                local _rp_rc=0
+                remove_peer_from_server "$name" "" "$expires_at" || _rp_rc=$?
+                if (( _rp_rc == 0 )); then
+                    local _cl_rc=0
+                    _expiry_cleanup_if_absent "$name" || _cl_rc=$?
+                    case "$_cl_rc" in
+                        0) log "Client '$name' removed (expired)." ;;
+                        2) log "Client '$name' removed (expired), but it came straight back into the config - leaving its artifacts and expiry alone." ;;
+                        *) log_warn "Client '$name' removed (expired), but the config lock is busy or the config cannot be read: the next run cleans up its artifacts." ;;
+                    esac
+                    ((removed++))
+                elif (( _rp_rc == 3 )); then
+                    log "The expiry of client '$name' changed after the check - leaving the client alone."
+                else
+                    log_warn "Failed to remove expired client '$name'."
+                fi
             fi
         fi
     done
@@ -7071,12 +7106,54 @@ CRONEOF
 }
 
 # Remove client expiry data
+# remove_client_expiry <name> [locked]
+# The stamp and the "no stamps left" check with the cron removal run under
+# .awg_config.lock: otherwise a concurrent expiry set could write a stamp
+# between the check and the rm, and the cron job vanished while an expiry was
+# live. A caller that already holds the lock passes locked (flock is not
+# re-entrant). If the lock is not taken, the stamp is still removed and the
+# cron job is kept: a spare cron job with no stamps is harmless.
 remove_client_expiry() {
-    local name="$1"
+    local name="$1" _rce_fd=""
+    if [[ "${2:-}" != locked ]]; then
+        if ! exec {_rce_fd}>"${AWG_DIR}/.awg_config.lock" || ! flock -x -w 10 "$_rce_fd"; then
+            [[ -n "$_rce_fd" ]] && exec {_rce_fd}>&-
+            rm -f "$EXPIRY_DIR/$name" 2>/dev/null
+            log_warn "The config lock was not taken: the expiry stamp of '$name' is removed, the expiry cron job is kept."
+            return 0
+        fi
+    fi
     rm -f "$EXPIRY_DIR/$name" 2>/dev/null
     # Remove cron if no more clients with expiry
     if [[ -d "$EXPIRY_DIR" ]] && [[ -z "$(ls -A "$EXPIRY_DIR" 2>/dev/null)" ]]; then
         rm -f "$EXPIRY_CRON" 2>/dev/null
         log_debug "Expiry cron job removed (no clients with expiry)."
     fi
+    [[ -n "$_rce_fd" ]] && exec {_rce_fd}>&-
+    return 0
+}
+
+# Cleanup of a client that is no longer in the server config (expired or
+# orphaned). Under .awg_config.lock with a second check: restore or add could
+# have brought back a client with the same name, and then its files and
+# expiry are left alone.
+# 0 - cleaned up, 1 - lock not taken or the config unreadable, 2 - the client is back in the config.
+_expiry_cleanup_if_absent() {
+    local name="$1" fd
+    exec {fd}>"${AWG_DIR}/.awg_config.lock" || return 1
+    if ! flock -x -w 10 "$fd"; then
+        exec {fd}>&-
+        return 1
+    fi
+    local _g=0
+    grep -qxF "#_Name = ${name}" "$SERVER_CONF_FILE" 2>/dev/null || _g=$?
+    if (( _g != 1 )); then
+        exec {fd}>&-
+        (( _g == 0 )) && return 2
+        return 1
+    fi
+    _remove_client_files "$name"
+    remove_client_expiry "$name" locked
+    exec {fd}>&-
+    return 0
 }

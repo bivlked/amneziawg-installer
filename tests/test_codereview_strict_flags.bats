@@ -36,11 +36,14 @@ load test_helper
 }
 
 @test "A1 source: post-create expiry failure sets a non-zero command result" {
-    # The set_client_expiry if/else block must flag _cmd_rc=1 on failure, and the
-    # cron-install rc inside the then-branch must also be checked (review finding #3).
+    # The set_client_expiry failure must flag _cmd_rc=1, and the cron-install rc
+    # in the success branch must also be checked (review finding #3). The stamp is
+    # written under the config lock, so its result lands in _exp_set_rc first.
     for f in manage_amneziawg.sh manage_amneziawg_en.sh; do
         local block
-        block=$(grep -A10 'if set_client_expiry "\$_cname" "\$EXPIRES_DURATION"; then' "$BATS_TEST_DIRNAME/../$f")
+        grep -qF 'set_client_expiry "$_cname" "$EXPIRES_DURATION" || _exp_set_rc=1' "$BATS_TEST_DIRNAME/../$f" \
+            || { echo "$f: set_client_expiry failure is not recorded"; false; }
+        block=$(grep -A10 'elif (( _exp_set_rc == 0 )); then' "$BATS_TEST_DIRNAME/../$f")
         echo "$block" | grep -q 'else' || { echo "$f: no else on set_client_expiry"; false; }
         echo "$block" | grep -q '_cmd_rc=1' || { echo "$f: expiry failure does not set _cmd_rc=1"; false; }
         echo "$block" | grep -qE 'install_expiry_cron \|\|' || { echo "$f: cron-install rc not checked"; false; }
