@@ -288,11 +288,16 @@
     {
       "id": "glinet",
       "name": {"ru": "GL.iNet (штатная прошивка)", "en": "GL.iNet (stock firmware)"},
-      "support": "no",
-      "version": {"ru": "AmneziaWG 2.0 с прошивки 4.9; сроков 3.x нет", "en": "AmneziaWG 2.0 since firmware 4.9; no date for 3.x"},
-      "basis": "vendor-docs",
-      "evidence": {"url": "https://forum.gl-inet.com/t/amneziawg-3-0-protocol-support/70770"},
-      "checked_at": "2026-11-05"
+      "support": "yes",
+      "version": {"ru": "4.11.3 у GL-MT6000 и GL-MT3000", "en": "4.11.3 on GL-MT6000 and GL-MT3000"},
+      "version_date": "2026-11-27",
+      "since": "4.11.1",
+      "since_date": "2026-11-22",
+      "since_note": {"ru": "в заметках к прошивке у GL-MT6000 (Flint 2) и GL-MT3000 (Beryl AX), про другие модели смотрите заметки своей прошивки; GL-MT6000 на 4.11.1 подключился к серверу 3.1 этого установщика у пользователя; в сборках 4.11.x-op25 импорт теряет HeaderProtectionKey, и рукопожатие не проходит", "en": "in the firmware notes for GL-MT6000 (Flint 2) and GL-MT3000 (Beryl AX), for other models check the notes of your firmware; a GL-MT6000 on 4.11.1 connected to a 3.1 server of this installer for a user; in the 4.11.x-op25 builds the import drops HeaderProtectionKey and the handshake fails"},
+      "where": {"ru": "центр загрузки GL.iNet, стабильная прошивка", "en": "GL.iNet download center, stable firmware"},
+      "basis": "verified-behaviour",
+      "evidence": {"url": "https://github.com/bivlked/amneziawg-installer/discussions/434", "version": "GL-MT6000 firmware 4.11.1", "env": "user report 29 Nov 2026: awg show on the router lists header protection key, content padding addition 32-128, latest handshake Now, 12.52 GiB received; firmware notes: dl.gl-inet.com/release/router/release/mt6000/4.11.1 and mt3000/4.11.1; op25: forum.gl-inet.com/t/73329"},
+      "checked_at": "2026-11-29"
     },
     {
       "id": "amneziawg-mikrotik-c",

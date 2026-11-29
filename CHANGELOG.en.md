@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Documentation
+
+- **ADVANCED: GL.iNet routers speak AmneziaWG 3.1 since firmware 4.11.1.** In the client table and the router question: per the firmware notes these are GL-MT6000 (Flint 2) and GL-MT3000 (Beryl AX), and a Flint 2 on 4.11.1 connected to a 3.1 server of this installer for a user ([D#434](https://github.com/bivlked/amneziawg-installer/discussions/434)). The 4.11.x-op25 builds still drop `HeaderProtectionKey` on import. The same question now has current versions of AWG Manager and amneziawg-mikrotik-c.
+
 ## [6.4.0] - 2026-11-29
 
 **v6.4.0** - `manage expiry` extends and changes a client's expiry without new keys; `check --json` reports the script versions; `--expires` takes only a well-formed number.
