@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [6.4.0] - 2026-11-28
+## [6.4.0] - 2026-11-29
 
 **v6.4.0** - `manage expiry` extends and changes a client's expiry without new keys; `check --json` reports the script versions; `--expires` takes only a well-formed number.
 

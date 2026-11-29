@@ -4,7 +4,7 @@
 # Shared function library for AmneziaWG 3.x and 2.0
 # Author: @bivlked
 # Version: 6.4.0
-# Date: 2026-11-28
+# Date: 2026-11-29
 # Repository: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 #
