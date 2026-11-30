@@ -62,10 +62,24 @@ _awg_cleanup() {
 # одной ФС, а не cross-fs copy+unlink (важно, когда /tmp смонтирован как tmpfs).
 # Без аргумента поведение прежнее (/tmp или $TMPDIR) - обратная совместимость.
 awg_mktemp() {
-    local dir="${1:-}" f
+    local dir="${1:-}" f i
     if [[ -n "$dir" ]]; then
         mkdir -p "$dir" 2>/dev/null
-        f=$(mktemp -p "$dir") || return 1
+        # Файл создаёт сам shell под umask 077 (O_EXCL через set -C), а не
+        # mktemp: тот открывает его с режимом 0600, и при default ACL на каталоге
+        # маска нового файла сразу становится ---, то есть права, выданные через
+        # ACL (например, боту), не действуют (issue #437). Без ACL результат тот
+        # же, что у mktemp: 600.
+        f=""
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            f=$(mktemp -u -p "$dir") || return 1
+            ( umask 077; set -C; : > "$f" ) 2>/dev/null && break
+            f=""
+        done
+        [[ -n "$f" ]] || return 1
+        # Остальным - ничего, даже если default ACL каталога их пускает. chmod o=
+        # меняет только запись other и маску ACL не трогает.
+        chmod o= -- "$f" 2>/dev/null
     else
         f=$(mktemp) || return 1
     fi
@@ -74,6 +88,25 @@ awg_mktemp() {
     # в отличие от массива выше.
     [[ -n "${_AWG_TEMP_REGISTRY:-}" ]] && printf '%s\n' "$f" >> "$_AWG_TEMP_REGISTRY" 2>/dev/null
     echo "$f"
+}
+
+# awg_copy_inherit <источник> <цель>: копия файла, права которой задаются при
+# создании (awg_mktemp рядом с целью, затем mv), а не берутся у источника, как
+# у cp -a. Так файл из архива получает default ACL каталога (issue #437); без
+# ACL это 600. Время изменения переносится с источника.
+awg_copy_inherit() {
+    local src="$1" dst="$2" tmp
+    tmp=$(awg_mktemp "$(dirname -- "$dst")") || return 1
+    if ! cat -- "$src" > "$tmp"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    touch -r "$src" -- "$tmp" 2>/dev/null || true
+    if ! mv -f -- "$tmp" "$dst"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    return 0
 }
 
 # --- Заглушки для логирования (переопределяются вызывающим скриптом) ---
@@ -3908,7 +3941,6 @@ EOF
         log_error "Ошибка записи конфига клиента '$name'"
         return 1
     fi
-    chmod 600 "$conf_file"
     log_debug "Конфиг для '$name' создан: $conf_file"
     return 0
 }
@@ -5131,7 +5163,6 @@ generate_qr() {
         rm -f "$tmp_png"
         return 1
     fi
-    chmod 600 "$tmp_png" 2>/dev/null
     if ! mv -f "$tmp_png" "$png_file"; then
         log_error "Ошибка сохранения QR-кода для '$name'"
         rm -f "$tmp_png"
@@ -5379,7 +5410,6 @@ generate_vpn_uri() {
     local _uri_tmp
     _uri_tmp=$(awg_mktemp "$AWG_DIR") || { log_error "Ошибка mktemp для vpn:// URI '$name'"; return 1; }
     printf '%s\n' "$vpn_uri" > "$_uri_tmp" || { rm -f "$_uri_tmp"; log_error "Ошибка записи vpn:// URI для '$name'"; return 1; }
-    chmod 600 "$_uri_tmp"
     if ! mv -f "$_uri_tmp" "$uri_file"; then
         rm -f "$_uri_tmp"
         log_error "Ошибка сохранения vpn:// URI для '$name'"
@@ -5430,12 +5460,6 @@ generate_qr_vpnuri() {
     #   -m 4  стандартная тихая зона из 4 модулей - тоже дефолт, фиксируем явно.
     if ! qrencode -8 -t png -l L -s 6 -m 4 -o "$tmp_png" < "$uri_file"; then
         log_error "Ошибка генерации QR vpn:// для '$name' (возможно, конфиг слишком велик для одного QR - импортируйте vpn:// из файла ${name}.vpnuri вручную)."
-        rm -f "$tmp_png"
-        return 1
-    fi
-
-    if ! chmod 600 "$tmp_png"; then
-        log_error "Не удалось выставить права 600 на $tmp_png"
         rm -f "$tmp_png"
         return 1
     fi
@@ -6810,11 +6834,19 @@ set_client_expiry() {
         log_error "Ошибка создания $EXPIRY_DIR"
         return 1
     }
-    echo "$expires_at" > "$EXPIRY_DIR/$name" || {
+    # Метка рождается с нужными правами (awg_mktemp + mv), без chmod после:
+    # chmod сбросил бы маску default ACL каталога (issue #437). Имя tmp.* с точкой
+    # check_expired_clients пропускает, так что недописанная метка клиентом не станет.
+    local _exp_tmp
+    _exp_tmp=$(awg_mktemp "$EXPIRY_DIR") || {
         log_error "Ошибка записи expiry для '$name'"
         return 1
     }
-    chmod 600 "$EXPIRY_DIR/$name"
+    if ! printf '%s\n' "$expires_at" > "$_exp_tmp" || ! mv -f "$_exp_tmp" "$EXPIRY_DIR/$name"; then
+        rm -f "$_exp_tmp"
+        log_error "Ошибка записи expiry для '$name'"
+        return 1
+    fi
     local expires_date
     expires_date=$(date -d "@$expires_at" '+%F %T' 2>/dev/null || echo "$expires_at")
     log "Срок действия '$name': $expires_date ($duration)"

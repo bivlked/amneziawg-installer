@@ -5154,14 +5154,28 @@ setup_improved_firewall() {
 
 secure_files() {
     log "Setting secure file permissions..."
-    chmod 700 "$AWG_DIR" 2>/dev/null
+    # _sf_mode <700|600> <path>: without an ACL, chmod to the mode; with an ACL
+    # (a + in ls -l) only take away the rights of others and leave the group
+    # alone: on such a file the group bits are the ACL mask, chmod 700/600 would
+    # zero it and rights given through the ACL (to a bot, say) would stop
+    # working (issue #437).
+    _sf_mode() {
+        if [[ "$(ls -ld -- "$2" 2>/dev/null)" =~ ^.{10}\+ ]]; then
+            if [[ "$1" == 700 ]]; then chmod u+rwx,o= -- "$2" 2>/dev/null; else chmod u+rw,o= -- "$2" 2>/dev/null; fi
+        else
+            chmod "$1" -- "$2" 2>/dev/null
+        fi
+        return 0
+    }
+    _sf_mode 700 "$AWG_DIR"
     chmod 700 /etc/amnezia 2>/dev/null
     chmod 700 /etc/amnezia/amneziawg 2>/dev/null
     chmod 600 /etc/amnezia/amneziawg/*.conf 2>/dev/null
-    find "$AWG_DIR" -name "*.conf" -type f -exec chmod 600 {} \; 2>/dev/null
+    local _sf
+    while IFS= read -r -d '' _sf; do
+        _sf_mode 600 "$_sf"
+    done < <(find "$AWG_DIR" -type f \( -name "*.conf" -o -name "*.png" -o -name "*.vpnuri" \) -print0 2>/dev/null)
     find "$AWG_DIR" -name "*.key" -type f -exec chmod 600 {} \; 2>/dev/null
-    find "$AWG_DIR" -name "*.png" -type f -exec chmod 600 {} \; 2>/dev/null
-    find "$AWG_DIR" -name "*.vpnuri" -type f -exec chmod 600 {} \; 2>/dev/null
     if [[ -d "$KEYS_DIR" ]]; then
         chmod 700 "$KEYS_DIR" 2>/dev/null
         chmod 600 "$KEYS_DIR"/* 2>/dev/null

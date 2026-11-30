@@ -1180,13 +1180,16 @@ restore_backup() {
         # copy (without compgen the bare glob "$td/clients/"* would stay literal
         # and crash cp -> rollback).
         if compgen -G "$td/clients/*" > /dev/null; then
-            if ! cp -a "$td/clients/"* "$AWG_DIR/"; then
-                log_error "Error copying clients — restore aborted (triggering rollback)."
-                return 1
-            fi
-            chmod 600 "$AWG_DIR"/*.conf 2>/dev/null
-            chmod 600 "$AWG_DIR"/*.png 2>/dev/null
-            chmod 600 "$AWG_DIR"/*.vpnuri 2>/dev/null
+            # Copied with awg_copy_inherit, not cp -a with chmod 600 after: this
+            # way the files get the default ACL of the directory, if any (issue #437).
+            local _rf
+            for _rf in "$td/clients/"*; do
+                [[ -f "$_rf" ]] || continue
+                if ! awg_copy_inherit "$_rf" "$AWG_DIR/${_rf##*/}"; then
+                    log_error "Error copying clients - restore aborted (triggering rollback)."
+                    return 1
+                fi
+            done
             chmod 600 "$CONFIG_FILE" 2>/dev/null
             log_debug "Client files restored to $AWG_DIR"
         else
@@ -1250,8 +1253,11 @@ restore_backup() {
         # are best-effort (|| true), so a copy failure after the prune would
         # silently leave expiry empty. The client artifacts themselves are
         # pruned above.
-        cp -a "$td/expiry/"* "${EXPIRY_DIR:-$AWG_DIR/expiry}/" 2>/dev/null || true
-        chmod 600 "${EXPIRY_DIR:-$AWG_DIR/expiry}"/* 2>/dev/null
+        local _ef
+        for _ef in "$td/expiry/"*; do
+            [[ -f "$_ef" ]] || continue
+            awg_copy_inherit "$_ef" "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_ef##*/}" || true
+        done
     fi
     # An expiry stamp with no counterpart in the archive, for a client that IS
     # in the archive, is left over from the current state (a same-named client

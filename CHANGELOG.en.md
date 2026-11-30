@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Client files no longer reset an ACL on `/root/awg/` ([#437](https://github.com/bivlked/amneziawg-installer/issues/437), a follow-up to [#256](https://github.com/bivlked/amneziawg-installer/issues/256)). A separate user given access through a default ACL, a bot for example, now reads a client's `.conf`, `.png`, `.vpnuri` and `.vpnuri.png` and the expiry stamp in `expiry/` after `add`, `regen`, `modify`, `expiry` and `restore`, without a manual `setfacl` after every command. Before, the temporary file was created with mode 0600 and a `chmod 600` followed the write, so the ACL mask went to zero: the user's entry stayed but did not apply. Now the file is created with the right mode and no `chmod` follows. Without an ACL the files are `600` as before; other users get nothing even when the directory's default ACL lets them read. A re-run of the installer no longer zeroes an ACL on `/root/awg/` and the client files either, it only takes away the rights of others. Keys stay `600` in any case.
+
 ### Documentation
 
 - **ADVANCED: GL.iNet routers speak AmneziaWG 3.1 since firmware 4.11.1.** In the client table and the router question: per the firmware notes these are GL-MT6000 (Flint 2) and GL-MT3000 (Beryl AX), and a Flint 2 on 4.11.1 connected to a 3.1 server of this installer for a user ([D#434](https://github.com/bivlked/amneziawg-installer/discussions/434)). The 4.11.x-op25 builds still drop `HeaderProtectionKey` on import. The same question now has current versions of AWG Manager and amneziawg-mikrotik-c.

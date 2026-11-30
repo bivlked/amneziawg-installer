@@ -1159,13 +1159,16 @@ restore_backup() {
         # prune выше уже дал чистую замену, copy просто пропускаем (без compgen
         # голый glob "$td/clients/"* остался бы литералом и уронил cp -> откат).
         if compgen -G "$td/clients/*" > /dev/null; then
-            if ! cp -a "$td/clients/"* "$AWG_DIR/"; then
-                log_error "Ошибка копирования clients — восстановление прервано (запуск отката)."
-                return 1
-            fi
-            chmod 600 "$AWG_DIR"/*.conf 2>/dev/null
-            chmod 600 "$AWG_DIR"/*.png 2>/dev/null
-            chmod 600 "$AWG_DIR"/*.vpnuri 2>/dev/null
+            # Копия через awg_copy_inherit, а не cp -a с chmod 600 после: так
+            # файлы получают default ACL каталога, если он есть (issue #437).
+            local _rf
+            for _rf in "$td/clients/"*; do
+                [[ -f "$_rf" ]] || continue
+                if ! awg_copy_inherit "$_rf" "$AWG_DIR/${_rf##*/}"; then
+                    log_error "Ошибка копирования clients - восстановление прервано (запуск отката)."
+                    return 1
+                fi
+            done
             chmod 600 "$CONFIG_FILE" 2>/dev/null
             log_debug "Файлы клиентов восстановлены в $AWG_DIR"
         else
@@ -1227,8 +1230,11 @@ restore_backup() {
         # в конфиге и зачищает метку с артефактами сам. Prune здесь был бы небезопасен:
         # и rm, и последующий cp - best-effort (|| true), так что сбой copy после
         # prune молча оставил бы expiry пустым. Сами client-артефакты пруним выше.
-        cp -a "$td/expiry/"* "${EXPIRY_DIR:-$AWG_DIR/expiry}/" 2>/dev/null || true
-        chmod 600 "${EXPIRY_DIR:-$AWG_DIR/expiry}"/* 2>/dev/null
+        local _ef
+        for _ef in "$td/expiry/"*; do
+            [[ -f "$_ef" ]] || continue
+            awg_copy_inherit "$_ef" "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_ef##*/}" || true
+        done
     fi
     # Метка срока без пары в архиве у клиента, который в архиве ЕСТЬ, осталась
     # от текущего состояния (одноимённый клиент, созданный после бэкапа): без

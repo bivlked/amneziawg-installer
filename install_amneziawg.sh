@@ -5047,14 +5047,27 @@ setup_improved_firewall() {
 
 secure_files() {
     log "Установка безопасных прав доступа..."
-    chmod 700 "$AWG_DIR" 2>/dev/null
+    # _sf_mode <700|600> <путь>: без ACL - chmod на режим; с ACL (знак + в ls -l)
+    # только снять права остальных и оставить группу: у такого файла она и есть
+    # маска ACL, chmod 700/600 обнулил бы её, и права, выданные через ACL
+    # (например, боту), перестали бы действовать (issue #437).
+    _sf_mode() {
+        if [[ "$(ls -ld -- "$2" 2>/dev/null)" =~ ^.{10}\+ ]]; then
+            if [[ "$1" == 700 ]]; then chmod u+rwx,o= -- "$2" 2>/dev/null; else chmod u+rw,o= -- "$2" 2>/dev/null; fi
+        else
+            chmod "$1" -- "$2" 2>/dev/null
+        fi
+        return 0
+    }
+    _sf_mode 700 "$AWG_DIR"
     chmod 700 /etc/amnezia 2>/dev/null
     chmod 700 /etc/amnezia/amneziawg 2>/dev/null
     chmod 600 /etc/amnezia/amneziawg/*.conf 2>/dev/null
-    find "$AWG_DIR" -name "*.conf" -type f -exec chmod 600 {} \; 2>/dev/null
+    local _sf
+    while IFS= read -r -d '' _sf; do
+        _sf_mode 600 "$_sf"
+    done < <(find "$AWG_DIR" -type f \( -name "*.conf" -o -name "*.png" -o -name "*.vpnuri" \) -print0 2>/dev/null)
     find "$AWG_DIR" -name "*.key" -type f -exec chmod 600 {} \; 2>/dev/null
-    find "$AWG_DIR" -name "*.png" -type f -exec chmod 600 {} \; 2>/dev/null
-    find "$AWG_DIR" -name "*.vpnuri" -type f -exec chmod 600 {} \; 2>/dev/null
     if [[ -d "$KEYS_DIR" ]]; then
         chmod 700 "$KEYS_DIR" 2>/dev/null
         chmod 600 "$KEYS_DIR"/* 2>/dev/null

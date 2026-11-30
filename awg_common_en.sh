@@ -63,10 +63,24 @@ _awg_cleanup() {
 # /tmp is mounted as tmpfs). With no argument the behaviour is unchanged (/tmp
 # or $TMPDIR) - backward compatible.
 awg_mktemp() {
-    local dir="${1:-}" f
+    local dir="${1:-}" f i
     if [[ -n "$dir" ]]; then
         mkdir -p "$dir" 2>/dev/null
-        f=$(mktemp -p "$dir") || return 1
+        # The shell creates the file itself under umask 077 (O_EXCL via set -C),
+        # not mktemp: mktemp opens it with mode 0600, and with a default ACL on
+        # the directory the new file's mask becomes --- at once, so rights given
+        # through the ACL (to a bot, say) do not apply (issue #437). Without an
+        # ACL the result is the same as with mktemp: 600.
+        f=""
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            f=$(mktemp -u -p "$dir") || return 1
+            ( umask 077; set -C; : > "$f" ) 2>/dev/null && break
+            f=""
+        done
+        [[ -n "$f" ]] || return 1
+        # Nothing for others, even when the directory's default ACL lets them
+        # in. chmod o= changes the other entry only and leaves the ACL mask alone.
+        chmod o= -- "$f" 2>/dev/null
     else
         f=$(mktemp) || return 1
     fi
@@ -75,6 +89,26 @@ awg_mktemp() {
     # ($(awg_mktemp ...)), unlike the array above.
     [[ -n "${_AWG_TEMP_REGISTRY:-}" ]] && printf '%s\n' "$f" >> "$_AWG_TEMP_REGISTRY" 2>/dev/null
     echo "$f"
+}
+
+# awg_copy_inherit <source> <target>: a copy of a file whose mode is set when it
+# is created (awg_mktemp next to the target, then mv) instead of being taken
+# from the source as cp -a does. A file from an archive thus gets the default
+# ACL of the directory (issue #437); without an ACL it is 600. The modification
+# time is carried over from the source.
+awg_copy_inherit() {
+    local src="$1" dst="$2" tmp
+    tmp=$(awg_mktemp "$(dirname -- "$dst")") || return 1
+    if ! cat -- "$src" > "$tmp"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    touch -r "$src" -- "$tmp" 2>/dev/null || true
+    if ! mv -f -- "$tmp" "$dst"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    return 0
 }
 
 # --- Logging stubs (overridden by the calling script) ---
@@ -3993,7 +4027,6 @@ EOF
         log_error "Failed to write config for client '$name'"
         return 1
     fi
-    chmod 600 "$conf_file"
     log_debug "Config for '$name' created: $conf_file"
     return 0
 }
@@ -5220,7 +5253,6 @@ generate_qr() {
         rm -f "$tmp_png"
         return 1
     fi
-    chmod 600 "$tmp_png" 2>/dev/null
     if ! mv -f "$tmp_png" "$png_file"; then
         log_error "Failed to save QR code for '$name'"
         rm -f "$tmp_png"
@@ -5469,7 +5501,6 @@ generate_vpn_uri() {
     local _uri_tmp
     _uri_tmp=$(awg_mktemp "$AWG_DIR") || { log_error "mktemp error for vpn:// URI '$name'"; return 1; }
     printf '%s\n' "$vpn_uri" > "$_uri_tmp" || { rm -f "$_uri_tmp"; log_error "Error writing vpn:// URI for '$name'"; return 1; }
-    chmod 600 "$_uri_tmp"
     if ! mv -f "$_uri_tmp" "$uri_file"; then
         rm -f "$_uri_tmp"
         log_error "Error saving vpn:// URI for '$name'"
@@ -5521,12 +5552,6 @@ generate_qr_vpnuri() {
     #   -m 4  standard quiet zone of 4 modules - also the default, pinned explicitly.
     if ! qrencode -8 -t png -l L -s 6 -m 4 -o "$tmp_png" < "$uri_file"; then
         log_error "Failed to generate vpn:// QR for '$name' (config may be too large for a single QR - import the vpn:// from ${name}.vpnuri manually)."
-        rm -f "$tmp_png"
-        return 1
-    fi
-
-    if ! chmod 600 "$tmp_png"; then
-        log_error "Failed to chmod 600 $tmp_png"
         rm -f "$tmp_png"
         return 1
     fi
@@ -6918,11 +6943,20 @@ set_client_expiry() {
         log_error "Failed to create $EXPIRY_DIR"
         return 1
     }
-    echo "$expires_at" > "$EXPIRY_DIR/$name" || {
+    # The stamp is born with the right mode (awg_mktemp + mv), no chmod after:
+    # chmod would reset the mask of a default ACL on the directory (issue #437).
+    # check_expired_clients skips a tmp.* name (it has a dot), so a half-written
+    # stamp never becomes a client.
+    local _exp_tmp
+    _exp_tmp=$(awg_mktemp "$EXPIRY_DIR") || {
         log_error "Failed to write expiry for '$name'"
         return 1
     }
-    chmod 600 "$EXPIRY_DIR/$name"
+    if ! printf '%s\n' "$expires_at" > "$_exp_tmp" || ! mv -f "$_exp_tmp" "$EXPIRY_DIR/$name"; then
+        rm -f "$_exp_tmp"
+        log_error "Failed to write expiry for '$name'"
+        return 1
+    fi
     local expires_date
     expires_date=$(date -d "@$expires_at" '+%F %T' 2>/dev/null || echo "$expires_at")
     log "Expiry for '$name': $expires_date ($duration)"
