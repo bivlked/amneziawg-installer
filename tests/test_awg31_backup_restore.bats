@@ -1156,6 +1156,76 @@ _c_acl_restore() {
     _both _c_acl_restore
 }
 
+# a failed restore rolls back from a snapshot taken without ACLs: the client
+# files and expiry stamps it puts back get the default ACL of the working
+# directory too, so the separate user keeps access after the rollback. Under
+# root's umask 077 the snapshot is unpacked without group bits, and cp -a
+# would turn that into an empty mask.
+_c_acl_rollback() {
+    local s="$1" b f n=0 real_cp
+    umask 022
+    export EXPIRY_CRON="$TEST_DIR/cron.d/awg-expiry"
+    mkdir -p "$TEST_DIR/cron.d"
+    _make_20
+    _m "$s" add c1 --expires=7d; _ok
+    b=$(_backup "$s")
+    [ -n "$b" ]
+    _acl_grant
+    # restore fails on the copy into the client key directory and rolls back
+    real_cp=$(PATH=/usr/bin:/bin command -v cp)
+    cat > "$TEST_DIR/bin/cp" << STUB
+#!/bin/bash
+for a in "\$@"; do [[ "\$a" == "$A/keys/" ]] && exit 1; done
+exec "$real_cp" "\$@"
+STUB
+    chmod +x "$TEST_DIR/bin/cp"
+    umask 077
+    _m "$s" restore "$b" --json
+    umask 022
+    _fail
+    printf '%s' "$output" | jq -e '.rolled_back == true' > /dev/null \
+        || { printf 'envelope: %s\nstderr: %s\n' "$output" "$stderr" >&2; return 1; }
+    rm -f "$TEST_DIR/bin/cp"
+    while IFS= read -r f; do _acl_in_force "$f"; n=$((n + 1)); done < <(_client_files c1)
+    [ "$n" -eq 5 ]
+    _no_temp_left
+}
+@test "the rollback of a failed restore gives client files and expiry stamps the default ACL of the working directory" {
+    _acl_ok || skip "setfacl is not available or the file system has no ACL"
+    _both _c_acl_rollback
+}
+
+# the same rollback without an ACL leaves every client file at 600
+_c_rollback_no_acl_modes() {
+    local s="$1" b f n=0 real_cp
+    umask 022
+    export EXPIRY_CRON="$TEST_DIR/cron.d/awg-expiry"
+    mkdir -p "$TEST_DIR/cron.d"
+    _make_20
+    _m "$s" add c1 --expires=7d; _ok
+    b=$(_backup "$s")
+    [ -n "$b" ]
+    real_cp=$(PATH=/usr/bin:/bin command -v cp)
+    cat > "$TEST_DIR/bin/cp" << STUB
+#!/bin/bash
+for a in "\$@"; do [[ "\$a" == "$A/keys/" ]] && exit 1; done
+exec "$real_cp" "\$@"
+STUB
+    chmod +x "$TEST_DIR/bin/cp"
+    _m "$s" restore "$b" --json
+    _fail
+    printf '%s' "$output" | jq -e '.rolled_back == true' > /dev/null \
+        || { printf 'envelope: %s\nstderr: %s\n' "$output" "$stderr" >&2; return 1; }
+    rm -f "$TEST_DIR/bin/cp"
+    while IFS= read -r f; do
+        [ "$(_mode "$f")" = 600 ] || { echo "$f $(_mode "$f")" >&2; return 1; }
+        n=$((n + 1))
+    done < <(_client_files c1)
+    [ "$n" -eq 5 ]
+    _no_temp_left
+}
+@test "the rollback of a failed restore without an ACL leaves client files and expiry stamps at 600" { _both _c_rollback_no_acl_modes; }
+
 _c_restore_no_acl_modes() {
     local s="$1" b f n=0
     umask 022

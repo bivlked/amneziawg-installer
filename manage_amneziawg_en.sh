@@ -776,7 +776,19 @@ _restore_do_rollback() {
         log_error "Rollback: the server config was not returned to $_scdir. It is in the snapshot $_snap (directory server/)."
         _inc=1
     fi
-    if compgen -G "$_rtd/clients/*" >/dev/null && ! cp -a "$_rtd/clients/"* "$AWG_DIR/" 2>/dev/null; then
+    # Client files and expiry stamps go through awg_copy_inherit, as in restore
+    # (issue #437): the snapshot is unpacked without ACLs, and under root's
+    # umask 077 cp -a would give them an empty mask, taking away access granted
+    # through an ACL.
+    local _rf _cf_bad=0
+    if [[ -d "$_rtd/clients" ]]; then
+        for _rf in "$_rtd/clients/"*; do
+            [[ -f "$_rf" ]] || continue
+            awg_copy_inherit "$_rf" "$AWG_DIR/${_rf##*/}" 2>/dev/null || _cf_bad=1
+        done
+        chmod 600 "$CONFIG_FILE" 2>/dev/null
+    fi
+    if (( _cf_bad )); then
         log_error "Rollback: client files were not returned to $AWG_DIR. They are in the snapshot $_snap (directory clients/)."
         _inc=1
     fi
@@ -827,7 +839,12 @@ _restore_do_rollback() {
     fi
     if [[ -d "$_rtd/expiry" ]]; then
         mkdir -p "$_edir"
-        if compgen -G "$_rtd/expiry/*" >/dev/null && ! cp -a "$_rtd/expiry"/* "$_edir/" 2>/dev/null; then
+        local _ef_bad=0
+        for _ef in "$_rtd/expiry"/*; do
+            [[ -f "$_ef" ]] || continue
+            awg_copy_inherit "$_ef" "$_edir/${_ef##*/}" "$AWG_DIR" 2>/dev/null || _ef_bad=1
+        done
+        if (( _ef_bad )); then
             log_error "Rollback: expiry stamps from the snapshot were not restored to $_edir - check client deadlines (manage list)."
             _inc=1
         fi

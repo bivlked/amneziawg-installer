@@ -568,8 +568,10 @@ initialize_setup_body() {
     for f in "$BATS_TEST_DIRNAME/../manage_amneziawg.sh" "$BATS_TEST_DIRNAME/../manage_amneziawg_en.sh"; do
         notice_line=$(grep -n 'awg_restore_generation_notice "\$td/clients/awgsetup_cfg.init" "\$CONFIG_FILE"' "$f" | head -1 | cut -d: -f1)
         stop_line=$(grep -n 'systemctl stop awg-quick@awg0' "$f" | head -1 | cut -d: -f1)
-        # client files are copied one by one with awg_copy_inherit since #437
-        copy_line=$(grep -n 'awg_copy_inherit "\$_rf" "\$AWG_DIR/' "$f" | head -1 | cut -d: -f1)
+        # client files are copied one by one with awg_copy_inherit since #437;
+        # the rollback above restore calls it too, so match the checked call
+        # that only restore makes
+        copy_line=$(grep -n 'if ! awg_copy_inherit "\$_rf" "\$AWG_DIR/' "$f" | head -1 | cut -d: -f1)
         [ -n "$notice_line" ] || { echo "$f: no notice call"; false; }
         [ -n "$stop_line" ] && [ -n "$copy_line" ]
         [ "$notice_line" -lt "$stop_line" ] || { echo "$f: notice after the service stop"; false; }
@@ -594,8 +596,12 @@ initialize_setup_body() {
     local f notice_line copy_line window
     for f in "$BATS_TEST_DIRNAME/../manage_amneziawg.sh" "$BATS_TEST_DIRNAME/../manage_amneziawg_en.sh"; do
         notice_line=$(grep -n 'awg_restore_generation_notice "\$td/clients/awgsetup_cfg.init"' "$f" | head -1 | cut -d: -f1)
-        # client files are copied one by one with awg_copy_inherit since #437
-        copy_line=$(grep -n 'awg_copy_inherit "\$_rf" "\$AWG_DIR/' "$f" | head -1 | cut -d: -f1)
+        # client files are copied one by one with awg_copy_inherit since #437;
+        # the rollback above restore calls it too, so match the checked call
+        # that only restore makes
+        copy_line=$(grep -n 'if ! awg_copy_inherit "\$_rf" "\$AWG_DIR/' "$f" | head -1 | cut -d: -f1)
+        [ -n "$notice_line" ] && [ -n "$copy_line" ] && [ "$notice_line" -lt "$copy_line" ] \
+            || { echo "$f: notice $notice_line, copy $copy_line"; false; }
         window=$(sed -n "${notice_line},${copy_line}p" "$f" | grep -E 'rm[[:space:]].*(CONFIG_FILE|awgsetup_cfg\.init)' || true)
         [ -z "$window" ] || { echo "$f: CONFIG_FILE removed between notice and copy:"; echo "$window"; false; }
     done
