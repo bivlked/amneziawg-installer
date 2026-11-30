@@ -66,7 +66,8 @@ _t_acl() {
 }
 
 # the default ACL masks a read-write entry down to read: the file keeps the
-# narrow mask; a default mask with w gives w; without getfacl only r
+# narrow mask; a default mask with w gives w; without getfacl the mask stays
+# empty (fail closed)
 _t_acl_mask() {
     local acl
     _lib "$1"
@@ -88,7 +89,7 @@ _t_acl_mask() {
     unset -f getfacl
     [ "$status" -eq 0 ]
     acl=$(getfacl -n "$output" 2> /dev/null)
-    [[ "$acl" == *"mask::r--"* ]] || { echo "nogf: $acl"; return 1; }
+    [[ "$acl" == *"mask::---"* ]] || { echo "nogf: $acl"; return 1; }
 }
 
 # the plain helper, used for the server config and keys, keeps the mask empty
@@ -164,11 +165,11 @@ _t_copy_missing() {
     _acl_ok || skip "setfacl is not available or the file system has no ACL"
     _t_acl_plain awg_common_en.sh
 }
-@test "awg_common.sh: awg_mktemp_client takes the mask from the default ACL, r only without getfacl" {
+@test "awg_common.sh: awg_mktemp_client takes the mask from the default ACL, none without getfacl" {
     _acl_ok || skip "setfacl is not available or the file system has no ACL"
     _t_acl_mask awg_common.sh
 }
-@test "awg_common_en.sh: awg_mktemp_client takes the mask from the default ACL, r only without getfacl" {
+@test "awg_common_en.sh: awg_mktemp_client takes the mask from the default ACL, none without getfacl" {
     _acl_ok || skip "setfacl is not available or the file system has no ACL"
     _t_acl_mask awg_common_en.sh
 }
