@@ -876,6 +876,15 @@ restore_backup() {
     local bf="$1"
     local bd="$AWG_DIR/backups"
 
+    # 🔴 awg_copy_inherit появилась в библиотеке 6.4.1, а _check_common_compat
+    # сверяет только MAJOR.MINOR. На полуобновлённом сервере (свежий manage рядом
+    # со старой библиотекой) restore дошёл бы до копирования клиентов и упал бы
+    # уже после остановки сервиса. Проверяем до любых изменений.
+    if ! declare -F awg_copy_inherit > /dev/null; then
+        log_error "awg_common.sh старше manage_amneziawg.sh (нет awg_copy_inherit): обновите оба скрипта, restore не начат."
+        return 1
+    fi
+
     if [[ -z "$bf" ]]; then
         if ! is_interactive; then
             die "Путь к бэкапу обязателен в неинтерактивном режиме: restore <файл>"
@@ -1165,7 +1174,7 @@ restore_backup() {
             for _rf in "$td/clients/"*; do
                 [[ -f "$_rf" ]] || continue
                 if ! awg_copy_inherit "$_rf" "$AWG_DIR/${_rf##*/}"; then
-                    log_error "Ошибка копирования clients - восстановление прервано (запуск отката)."
+                    log_error "Ошибка копирования ${_rf##*/} из clients - восстановление прервано (запуск отката)."
                     return 1
                 fi
             done
@@ -1233,7 +1242,7 @@ restore_backup() {
         local _ef
         for _ef in "$td/expiry/"*; do
             [[ -f "$_ef" ]] || continue
-            awg_copy_inherit "$_ef" "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_ef##*/}" || true
+            awg_copy_inherit "$_ef" "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_ef##*/}" "$AWG_DIR" || true
         done
     fi
     # Метка срока без пары в архиве у клиента, который в архиве ЕСТЬ, осталась

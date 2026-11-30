@@ -66,21 +66,54 @@ awg_mktemp() {
     local dir="${1:-}" f i
     if [[ -n "$dir" ]]; then
         mkdir -p "$dir" 2>/dev/null
-        # The shell creates the file itself under umask 077 (O_EXCL via set -C),
-        # not mktemp: mktemp opens it with mode 0600, and with a default ACL on
-        # the directory the new file's mask becomes --- at once, so rights given
-        # through the ACL (to a bot, say) do not apply (issue #437). Without an
-        # ACL the result is the same as with mktemp: 600.
+        # The shell itself opens the file with mode 0666 (set -C: O_EXCL for a
+        # name that does not exist), not mktemp with its 0600. Without an ACL
+        # umask 077 gives 600, as with mktemp. With a default ACL on the
+        # directory umask does not apply and the ACL decides, while mktemp's
+        # 0600 would zero the mask, so rights given through the ACL (to a bot,
+        # say) would not apply (issue #437).
+        # A taken name (a race) - take another; any other error (no space,
+        # read-only, no rights) does not go away on retry: stop at once and
+        # show the cause, as mktemp did.
+        local _err=""
         f=""
         for i in 1 2 3 4 5 6 7 8 9 10; do
             f=$(mktemp -u -p "$dir") || return 1
-            ( umask 077; set -C; : > "$f" ) 2>/dev/null && break
+            if [[ -e "$f" || -L "$f" ]]; then
+                f=""
+                continue
+            fi
+            if _err=$( { ( umask 077; set -C; : > "$f" ); } 2>&1 ); then
+                break
+            fi
+            if [[ -e "$f" || -L "$f" ]]; then
+                f=""
+                continue
+            fi
             f=""
+            break
         done
-        [[ -n "$f" ]] || return 1
-        # Nothing for others, even when the directory's default ACL lets them
-        # in. chmod o= changes the other entry only and leaves the ACL mask alone.
-        chmod o= -- "$f" 2>/dev/null
+        if [[ -z "$f" ]]; then
+            if [[ -n "$_err" ]]; then
+                printf '%s\n' "$_err" >&2
+            else
+                printf 'awg_mktemp: no free name in %s after 10 tries\n' "$dir" >&2
+            fi
+            return 1
+        fi
+        # Taken names are skipped above, but between that check and the open a
+        # non-regular file (FIFO, device) may take the name: set -C opens it
+        # without O_EXCL, and such a file is no use here.
+        if [[ ! -f "$f" || -L "$f" ]]; then
+            printf 'awg_mktemp: %s - not a regular file\n' "$f" >&2
+            return 1
+        fi
+        # Nothing for the other class, even when the directory's default ACL
+        # lets it in. chmod o= changes the other entry only, not the ACL mask.
+        if ! chmod o= -- "$f"; then
+            rm -f -- "$f"
+            return 1
+        fi
     else
         f=$(mktemp) || return 1
     fi
@@ -91,14 +124,18 @@ awg_mktemp() {
     echo "$f"
 }
 
-# awg_copy_inherit <source> <target>: a copy of a file whose mode is set when it
-# is created (awg_mktemp next to the target, then mv) instead of being taken
-# from the source as cp -a does. A file from an archive thus gets the default
-# ACL of the directory (issue #437); without an ACL it is 600. The modification
-# time is carried over from the source.
+# awg_copy_inherit <source> <target> [temp dir]: a copy of a file whose mode
+# is set when it is created (awg_mktemp, then mv) instead of being taken from
+# the source as cp -a does. A file from an archive thus gets the default ACL
+# of the directory (issue #437); without an ACL it is 600. The modification
+# time is carried over from the source. The temp dir defaults to the target's
+# directory; for expiry/ callers pass AWG_DIR: cron walks expiry/*, a temp file
+# does not belong there. It must be on the same file system as the target, or
+# mv is not atomic.
 awg_copy_inherit() {
-    local src="$1" dst="$2" tmp
-    tmp=$(awg_mktemp "$(dirname -- "$dst")") || return 1
+    local src="$1" dst="$2" tdir="${3:-}" tmp
+    [[ -n "$tdir" ]] || tdir=$(dirname -- "$dst")
+    tmp=$(awg_mktemp "$tdir") || return 1
     if ! cat -- "$src" > "$tmp"; then
         rm -f -- "$tmp"
         return 1
@@ -6945,10 +6982,10 @@ set_client_expiry() {
     }
     # The stamp is born with the right mode (awg_mktemp + mv), no chmod after:
     # chmod would reset the mask of a default ACL on the directory (issue #437).
-    # check_expired_clients skips a tmp.* name (it has a dot), so a half-written
-    # stamp never becomes a client.
+    # The temp file goes to AWG_DIR, not expiry/: cron walks expiry/* (as in
+    # manage expiry).
     local _exp_tmp
-    _exp_tmp=$(awg_mktemp "$EXPIRY_DIR") || {
+    _exp_tmp=$(awg_mktemp "$AWG_DIR") || {
         log_error "Failed to write expiry for '$name'"
         return 1
     }

@@ -91,6 +91,26 @@ _acl_case() {
     [ "$(_mode "$A/keys/c1.private")" = 600 ]
 }
 
+# the directory has an ACL, one client file does not: that file gets 600; a key
+# that inherited the entry keeps it written down but switched off
+_acl_mixed_case() {
+    local acl
+    umask 022
+    setfacl -m u:65534:rx "$A" "$A/keys"
+    setfacl -d -m u:65534:rx "$A" "$A/keys"
+    _files
+    setfacl -b "$A/c1.png"
+    chmod 644 "$A/c1.png"
+    run_secure "$1"
+    [ "$status" -eq 0 ]
+    _acl_in_force "$A"
+    _acl_in_force "$A/c1.conf"
+    [ "$(_mode "$A/c1.png")" = 600 ]
+    acl=$(getfacl -n "$A/keys/c1.private" 2> /dev/null)
+    [[ "$acl" == *"user:65534:r-x"*"#effective:---"* ]] || { echo "key: $acl" >&2; return 1; }
+    [ "$(_mode "$A/keys/c1.private")" = 600 ]
+}
+
 @test "install_amneziawg.sh: secure_files without an ACL sets 700 and 600" {
     _no_acl_case install_amneziawg.sh
 }
@@ -107,4 +127,14 @@ _acl_case() {
 @test "install_amneziawg_en.sh: secure_files keeps an ACL on the working directory and client files in force" {
     _acl_ok || skip "setfacl is not available or the file system has no ACL"
     _acl_case install_amneziawg_en.sh
+}
+
+@test "install_amneziawg.sh: secure_files gives 600 to a file without an ACL next to ones with it, and keeps keys closed" {
+    _acl_ok || skip "setfacl is not available or the file system has no ACL"
+    _acl_mixed_case install_amneziawg.sh
+}
+
+@test "install_amneziawg_en.sh: secure_files gives 600 to a file without an ACL next to ones with it, and keeps keys closed" {
+    _acl_ok || skip "setfacl is not available or the file system has no ACL"
+    _acl_mixed_case install_amneziawg_en.sh
 }

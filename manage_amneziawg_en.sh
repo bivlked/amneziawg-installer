@@ -890,6 +890,15 @@ restore_backup() {
     local bf="$1"
     local bd="$AWG_DIR/backups"
 
+    # 🔴 awg_copy_inherit appeared in the 6.4.1 library, and _check_common_compat
+    # compares MAJOR.MINOR only. On a half-updated server (a new manage next to
+    # an old library) restore would get as far as copying the clients and fail
+    # after the service is already stopped. Check before any change.
+    if ! declare -F awg_copy_inherit > /dev/null; then
+        log_error "awg_common.sh is older than manage_amneziawg.sh (no awg_copy_inherit): update both scripts, restore not started."
+        return 1
+    fi
+
     if [[ -z "$bf" ]]; then
         if ! is_interactive; then
             die "Backup file path is required in non-interactive mode: restore <file>"
@@ -1186,7 +1195,7 @@ restore_backup() {
             for _rf in "$td/clients/"*; do
                 [[ -f "$_rf" ]] || continue
                 if ! awg_copy_inherit "$_rf" "$AWG_DIR/${_rf##*/}"; then
-                    log_error "Error copying clients - restore aborted (triggering rollback)."
+                    log_error "Error copying ${_rf##*/} from clients - restore aborted (triggering rollback)."
                     return 1
                 fi
             done
@@ -1256,7 +1265,7 @@ restore_backup() {
         local _ef
         for _ef in "$td/expiry/"*; do
             [[ -f "$_ef" ]] || continue
-            awg_copy_inherit "$_ef" "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_ef##*/}" || true
+            awg_copy_inherit "$_ef" "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_ef##*/}" "$AWG_DIR" || true
         done
     fi
     # An expiry stamp with no counterpart in the archive, for a client that IS

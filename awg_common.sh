@@ -65,21 +65,53 @@ awg_mktemp() {
     local dir="${1:-}" f i
     if [[ -n "$dir" ]]; then
         mkdir -p "$dir" 2>/dev/null
-        # Файл создаёт сам shell под umask 077 (O_EXCL через set -C), а не
-        # mktemp: тот открывает его с режимом 0600, и при default ACL на каталоге
-        # маска нового файла сразу становится ---, то есть права, выданные через
-        # ACL (например, боту), не действуют (issue #437). Без ACL результат тот
-        # же, что у mktemp: 600.
+        # Файл открывает сам shell с режимом 0666 (set -C: для несуществующего
+        # имени это O_EXCL), а не mktemp с его 0600. Без ACL umask 077 даёт 600,
+        # как у mktemp. С default ACL на каталоге umask не применяется, права
+        # задаёт ACL, а режим 0600 у mktemp обнулил бы маску, и права, выданные
+        # через ACL (например, боту), не действовали бы (issue #437).
+        # Имя занято (гонка) - берём другое; любая другая ошибка (нет места,
+        # только чтение, нет прав) повторами не лечится: выходим сразу и
+        # показываем причину, как показывал её mktemp.
+        local _err=""
         f=""
         for i in 1 2 3 4 5 6 7 8 9 10; do
             f=$(mktemp -u -p "$dir") || return 1
-            ( umask 077; set -C; : > "$f" ) 2>/dev/null && break
+            if [[ -e "$f" || -L "$f" ]]; then
+                f=""
+                continue
+            fi
+            if _err=$( { ( umask 077; set -C; : > "$f" ); } 2>&1 ); then
+                break
+            fi
+            if [[ -e "$f" || -L "$f" ]]; then
+                f=""
+                continue
+            fi
             f=""
+            break
         done
-        [[ -n "$f" ]] || return 1
-        # Остальным - ничего, даже если default ACL каталога их пускает. chmod o=
-        # меняет только запись other и маску ACL не трогает.
-        chmod o= -- "$f" 2>/dev/null
+        if [[ -z "$f" ]]; then
+            if [[ -n "$_err" ]]; then
+                printf '%s\n' "$_err" >&2
+            else
+                printf 'awg_mktemp: в %s не нашлось свободного имени за 10 попыток\n' "$dir" >&2
+            fi
+            return 1
+        fi
+        # Занятые имена пропущены выше, но между проверкой и открытием имя мог
+        # занять не обычный файл (FIFO, устройство): его set -C открывает без
+        # O_EXCL, и такой нам не годится.
+        if [[ ! -f "$f" || -L "$f" ]]; then
+            printf 'awg_mktemp: %s - не обычный файл\n' "$f" >&2
+            return 1
+        fi
+        # Классу остальных (other) - ничего, даже если default ACL каталога его
+        # пускает. chmod o= меняет только запись other, маску ACL не трогает.
+        if ! chmod o= -- "$f"; then
+            rm -f -- "$f"
+            return 1
+        fi
     else
         f=$(mktemp) || return 1
     fi
@@ -90,13 +122,17 @@ awg_mktemp() {
     echo "$f"
 }
 
-# awg_copy_inherit <источник> <цель>: копия файла, права которой задаются при
-# создании (awg_mktemp рядом с целью, затем mv), а не берутся у источника, как
-# у cp -a. Так файл из архива получает default ACL каталога (issue #437); без
-# ACL это 600. Время изменения переносится с источника.
+# awg_copy_inherit <источник> <цель> [каталог для tmp]: копия файла, права
+# которой задаются при создании (awg_mktemp, затем mv), а не берутся у
+# источника, как у cp -a. Так файл из архива получает default ACL каталога
+# (issue #437); без ACL это 600. Время изменения переносится с источника.
+# Каталог для tmp по умолчанию - каталог цели; для expiry/ передают AWG_DIR:
+# крон перебирает expiry/*, и tmp-файлу там не место. Он должен быть на той же
+# ФС, что и цель, иначе mv не атомарен.
 awg_copy_inherit() {
-    local src="$1" dst="$2" tmp
-    tmp=$(awg_mktemp "$(dirname -- "$dst")") || return 1
+    local src="$1" dst="$2" tdir="${3:-}" tmp
+    [[ -n "$tdir" ]] || tdir=$(dirname -- "$dst")
+    tmp=$(awg_mktemp "$tdir") || return 1
     if ! cat -- "$src" > "$tmp"; then
         rm -f -- "$tmp"
         return 1
@@ -6835,10 +6871,10 @@ set_client_expiry() {
         return 1
     }
     # Метка рождается с нужными правами (awg_mktemp + mv), без chmod после:
-    # chmod сбросил бы маску default ACL каталога (issue #437). Имя tmp.* с точкой
-    # check_expired_clients пропускает, так что недописанная метка клиентом не станет.
+    # chmod сбросил бы маску default ACL каталога (issue #437). Временный файл -
+    # в AWG_DIR, а не в expiry/: крон перебирает expiry/* (как в manage expiry).
     local _exp_tmp
-    _exp_tmp=$(awg_mktemp "$EXPIRY_DIR") || {
+    _exp_tmp=$(awg_mktemp "$AWG_DIR") || {
         log_error "Ошибка записи expiry для '$name'"
         return 1
     }

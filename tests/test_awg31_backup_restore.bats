@@ -1044,7 +1044,7 @@ _r_env_not_for_20() {
 }
 
 # ------------------------------------------- client files and ACL (#437)
-# Same rule as #256, for the files of a client: add, regen, the expiry stamp
+# Same rule as #256, for the files of a client: add, regen, modify, expiry
 # and restore create them with the right mode at birth, never chmod them
 # afterwards. Without an ACL that is 600 whatever the caller's umask; with a
 # default ACL on the working directory the ACL decides, so a separate user
@@ -1060,13 +1060,21 @@ _acl_in_force() {
     [[ "$acl" == *"other::---"* ]] || { echo "$1 others: $acl" >&2; return 1; }
 }
 
-# _client_files <name> : the client files that exist, one per line
+# _client_files <name> : all five client files, one per line. A missing one
+# is printed as MISSING:<path>, which fails every check made on it, so no file
+# escapes the check by not being there.
 _client_files() {
     local f
     for f in "$A/$1.conf" "$A/$1.png" "$A/$1.vpnuri" "$A/$1.vpnuri.png" "$A/expiry/$1"; do
-        [[ -e "$f" ]] && printf '%s\n' "$f"
+        if [[ -f "$f" ]]; then printf '%s\n' "$f"; else printf 'MISSING:%s\n' "$f"; fi
     done
-    return 0
+}
+
+# _no_temp_left : no tmp.* in the working directory or in expiry/
+_no_temp_left() {
+    local left
+    left=$(find "$A" -maxdepth 2 -name 'tmp.*' 2> /dev/null)
+    [ -z "$left" ] || { echo "temp files left: $left" >&2; return 1; }
 }
 
 # _acl_grant : the working directory as the installer leaves it (700), with an
@@ -1088,19 +1096,20 @@ _c_acl_add_regen() {
     _m "$s" add c1 --expires=7d; _ok
     n=0
     while IFS= read -r f; do _acl_in_force "$f"; n=$((n + 1)); done < <(_client_files c1)
-    [ "$n" -ge 3 ] || { echo "only $n client files" >&2; return 1; }
+    [ "$n" -eq 5 ] || { echo "only $n client files" >&2; return 1; }
     [ -e "$A/expiry/c1" ] || { echo "no expiry stamp" >&2; return 1; }
     _m "$s" regen c1; _ok
     n=0
     while IFS= read -r f; do _acl_in_force "$f"; n=$((n + 1)); done < <(_client_files c1)
-    [ "$n" -ge 3 ]
+    [ "$n" -eq 5 ]
     _m "$s" modify c1 DNS 9.9.9.9; _ok
     _m "$s" expiry c1 extend 1d; _ok
     n=0
     while IFS= read -r f; do _acl_in_force "$f"; n=$((n + 1)); done < <(_client_files c1)
-    [ "$n" -ge 3 ]
-    # the working directory itself keeps its entry
+    [ "$n" -eq 5 ]
+    # the working directory itself keeps its entry, and no temp file is left
     _acl_in_force "$A"
+    _no_temp_left
 }
 @test "add, regen, modify and expiry keep a default ACL on the working directory in force for every client file" {
     _acl_ok || skip "setfacl is not available or the file system has no ACL"
@@ -1115,11 +1124,14 @@ _c_no_acl_modes() {
     _make_20
     _m "$s" add c1 --expires=7d; _ok
     _m "$s" regen c1; _ok
+    _m "$s" modify c1 DNS 9.9.9.9; _ok
+    _m "$s" expiry c1 extend 1d; _ok
+    _no_temp_left
     while IFS= read -r f; do
         [ "$(_mode "$f")" = 600 ] || { echo "$f $(_mode "$f")" >&2; return 1; }
         n=$((n + 1))
     done < <(_client_files c1)
-    [ "$n" -ge 3 ]
+    [ "$n" -eq 5 ]
 }
 @test "without an ACL every client file is 600 even under umask 022" { _both _c_no_acl_modes; }
 
@@ -1133,9 +1145,11 @@ _c_acl_restore() {
     b=$(_backup "$s")
     [ -n "$b" ]
     _acl_grant
+    # restore has to create the files, not find them already carrying the ACL
+    rm -f "$A"/c1.* "$A/expiry/c1"
     _m "$s" restore "$b"; _ok
     while IFS= read -r f; do _acl_in_force "$f"; n=$((n + 1)); done < <(_client_files c1)
-    [ "$n" -ge 3 ]
+    [ "$n" -eq 5 ]
 }
 @test "restore gives client files and expiry stamps the default ACL of the working directory" {
     _acl_ok || skip "setfacl is not available or the file system has no ACL"
@@ -1157,7 +1171,7 @@ _c_restore_no_acl_modes() {
         [ "$(_mode "$f")" = 600 ] || { echo "$f $(_mode "$f")" >&2; return 1; }
         n=$((n + 1))
     done < <(_client_files c1)
-    [ "$n" -ge 3 ]
+    [ "$n" -eq 5 ]
 }
 @test "restore without an ACL leaves client files and expiry stamps at 600" { _both _c_restore_no_acl_modes; }
 
@@ -1172,9 +1186,34 @@ _c_acl_other_closed() {
     setfacl -R -d -m u:65534:rx "$A"
     _m "$s" add c1 --expires=7d; _ok
     while IFS= read -r f; do _acl_in_force "$f"; n=$((n + 1)); done < <(_client_files c1)
-    [ "$n" -ge 3 ]
+    [ "$n" -eq 5 ]
 }
 @test "client files give others nothing even when the default ACL of the directory lets them read" {
     _acl_ok || skip "setfacl is not available or the file system has no ACL"
     _both _c_acl_other_closed
 }
+
+# restore refuses before any change when the library is older than manage and
+# has no awg_copy_inherit (a half-updated server)
+_c_restore_old_lib() {
+    local s="$1" b before
+    umask 022
+    export EXPIRY_CRON="$TEST_DIR/cron.d/awg-expiry"
+    mkdir -p "$TEST_DIR/cron.d"
+    _make_20
+    _m "$s" add c1; _ok
+    b=$(_backup "$s")
+    [ -n "$b" ]
+    _lib_for "$s"
+    # the library without the function, as in 6.4.0
+    sed -i '/^awg_copy_inherit() {/,/^}/d' "$A/awg_common.sh"
+    _nope 'grep -q "^awg_copy_inherit()" "$A/awg_common.sh"'
+    before=$(_state)
+    : > "$TEST_DIR/systemctl.log"
+    run --separate-stderr timeout 60 bash "$s" restore "$b" --yes "${MOCK_ARGS[@]}"
+    _fail
+    [[ "$stderr$output" == *awg_copy_inherit* ]] || { echo "no reason named: $stderr" >&2; return 1; }
+    [ "$(_state)" = "$before" ] || { echo "files changed" >&2; return 1; }
+    _nope 'grep -q "stop" "$TEST_DIR/systemctl.log"'
+}
+@test "restore on a library without awg_copy_inherit refuses before stopping or touching anything" { _both _c_restore_old_lib; }
