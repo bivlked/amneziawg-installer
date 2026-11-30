@@ -82,17 +82,24 @@ awg_mktemp() {
 # (O_EXCL) with mode 0600, so the other class is shut out from the first
 # instant. With a default ACL on the directory mode 0600 zeroes the ACL mask
 # and rights given through the ACL (to a bot, say) do not apply (issue #437),
-# so here the mask is given back as rw: with the usual directory mask (the
-# union of the entries) these are the rights inheritance would give. Without
-# an ACL (no + in ls -l) the file stays 600. For client files only: temp
+# so here the mask is given back as inheritance would set it: the mask of the
+# directory's default ACL, r and w only (a regular file needs no x). Without
+# getfacl, or when the mask cannot be read, r only: no write beyond the
+# directory's ACL. Without an ACL (no + in ls -l) the file stays 600. For client files only: temp
 # files of the server config and of keys come from awg_mktemp, where the mask
 # stays empty, so no one but root can read a key while it is being written.
 awg_mktemp_client() {
-    local f
+    local f m perm=""
     f=$(awg_mktemp "$1") || return 1
-    if [[ "$(ls -ld -- "$f" 2>/dev/null)" =~ ^.{10}\+ ]] && ! chmod g+rw -- "$f"; then
-        rm -f -- "$f"
-        return 1
+    if [[ "$(ls -ld -- "$f" 2>/dev/null)" =~ ^.{10}\+ ]]; then
+        m=$(getfacl -cdp -- "$1" 2>/dev/null | sed -n 's/^mask::\([r-][w-]\).*/\1/p')
+        [[ -n "$m" ]] || m="r-"
+        [[ "${m:0:1}" == r ]] && perm+=r
+        [[ "${m:1:1}" == w ]] && perm+=w
+        if ! chmod "g=$perm" -- "$f"; then
+            rm -f -- "$f"
+            return 1
+        fi
     fi
     echo "$f"
 }

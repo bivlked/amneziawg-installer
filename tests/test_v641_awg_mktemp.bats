@@ -60,8 +60,35 @@ _t_acl() {
     acl=$(getfacl -n "$output" 2> /dev/null)
     [[ "$acl" == *"user:65534:r-x"* ]] || { echo "$acl"; return 1; }
     [[ "$acl" != *"#effective:---"* ]] || { echo "masked: $acl"; return 1; }
-    [[ "$acl" == *"mask::rw-"* ]] || { echo "mask: $acl"; return 1; }
+    # the default mask of the directory is r-x: the file gets r--, as inheritance would give
+    [[ "$acl" == *"mask::r--"* ]] || { echo "mask: $acl"; return 1; }
     [[ "$acl" == *"other::---"* ]] || { echo "others: $acl"; return 1; }
+}
+
+# the default ACL masks a read-write entry down to read: the file keeps the
+# narrow mask; a default mask with w gives w; without getfacl only r
+_t_acl_mask() {
+    local acl
+    _lib "$1"
+    chmod 700 "$D"
+    mkdir -p "$D/ro" "$D/rw" "$D/nogf"
+    setfacl -d -m u:65534:rw,m::r "$D/ro"
+    setfacl -d -m u:65534:rw "$D/rw"
+    setfacl -d -m u:65534:rw "$D/nogf"
+    run --separate-stderr awg_mktemp_client "$D/ro"
+    [ "$status" -eq 0 ]
+    acl=$(getfacl -n "$output" 2> /dev/null)
+    [[ "$acl" == *"user:65534:rw-"*"#effective:r--"* && "$acl" == *"mask::r--"* ]] || { echo "ro: $acl"; return 1; }
+    run --separate-stderr awg_mktemp_client "$D/rw"
+    [ "$status" -eq 0 ]
+    acl=$(getfacl -n "$output" 2> /dev/null)
+    [[ "$acl" == *"mask::rw-"* ]] || { echo "rw: $acl"; return 1; }
+    getfacl() { return 127; }
+    run --separate-stderr awg_mktemp_client "$D/nogf"
+    unset -f getfacl
+    [ "$status" -eq 0 ]
+    acl=$(getfacl -n "$output" 2> /dev/null)
+    [[ "$acl" == *"mask::r--"* ]] || { echo "nogf: $acl"; return 1; }
 }
 
 # the plain helper, used for the server config and keys, keeps the mask empty
@@ -136,4 +163,12 @@ _t_copy_missing() {
 @test "awg_common_en.sh: awg_mktemp keeps the ACL mask empty for server and key temp files" {
     _acl_ok || skip "setfacl is not available or the file system has no ACL"
     _t_acl_plain awg_common_en.sh
+}
+@test "awg_common.sh: awg_mktemp_client takes the mask from the default ACL, r only without getfacl" {
+    _acl_ok || skip "setfacl is not available or the file system has no ACL"
+    _t_acl_mask awg_common.sh
+}
+@test "awg_common_en.sh: awg_mktemp_client takes the mask from the default ACL, r only without getfacl" {
+    _acl_ok || skip "setfacl is not available or the file system has no ACL"
+    _t_acl_mask awg_common_en.sh
 }
