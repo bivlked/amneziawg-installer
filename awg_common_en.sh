@@ -63,57 +63,23 @@ _awg_cleanup() {
 # /tmp is mounted as tmpfs). With no argument the behaviour is unchanged (/tmp
 # or $TMPDIR) - backward compatible.
 awg_mktemp() {
-    local dir="${1:-}" f i
+    local dir="${1:-}" f
     if [[ -n "$dir" ]]; then
         mkdir -p "$dir" 2>/dev/null
-        # The shell itself opens the file with mode 0666 (set -C: O_EXCL for a
-        # name that does not exist), not mktemp with its 0600. Without an ACL
-        # umask 077 gives 600, as with mktemp. With a default ACL on the
-        # directory umask does not apply and the ACL decides, while mktemp's
-        # 0600 would zero the mask, so rights given through the ACL (to a bot,
-        # say) would not apply (issue #437).
-        # A taken name (a race) - take another; any other error (no space,
-        # read-only, no rights) does not go away on retry: stop at once and
-        # show the cause, as mktemp did.
-        local _err=""
-        f=""
-        for i in 1 2 3 4 5 6 7 8 9 10; do
-            f=$(mktemp -u -p "$dir") || return 1
-            if [[ -e "$f" || -L "$f" ]]; then
-                f=""
-                _err=""
-                continue
-            fi
-            if _err=$( { ( umask 077; set -C; : > "$f" ); } 2>&1 ); then
-                break
-            fi
-            if [[ -e "$f" || -L "$f" ]]; then
-                f=""
-                continue
-            fi
-            f=""
-            break
-        done
-        if [[ -z "$f" ]]; then
-            if [[ -n "$_err" ]]; then
-                printf '%s\n' "$_err" >&2
-            else
-                printf 'awg_mktemp: no free name in %s after 10 tries\n' "$dir" >&2
-            fi
-            return 1
-        fi
-        # Taken names are skipped above, but between that check and the open a
-        # non-regular file may take the name: set -C opens it without O_EXCL.
-        # This check catches a device; on a FIFO with no reader the open would
-        # hang before it, only the 700 mode of the directory guards against
-        # that (only root can plant one).
-        if [[ ! -f "$f" || -L "$f" ]]; then
-            printf 'awg_mktemp: %s - not a regular file\n' "$f" >&2
-            return 1
-        fi
-        # Nothing for the other class, even when the directory's default ACL
-        # lets it in. chmod o= changes the other entry only, not the ACL mask.
-        if ! chmod o= -- "$f"; then
+        # mktemp creates the file atomically (O_EXCL) with mode 0600: the
+        # other class is shut out from the first instant, even when the
+        # directory's default ACL lets it in, so a client key written to the
+        # file later cannot be read through a descriptor opened in advance.
+        # mktemp names any failure itself (no space, read-only, no rights).
+        f=$(mktemp -p "$dir") || return 1
+        # With a default ACL on the directory the 0600 mode zeroes the ACL
+        # mask, and rights given through the ACL (to a bot, say) do not apply
+        # (issue #437). Give the mask back as rw: with the usual directory mask
+        # (the union of the entries) these are the rights inheritance would
+        # give. On a file with an ACL the owning group has its own entry, not
+        # these bits, and others get nothing. Without an ACL (no + in ls -l)
+        # the file stays 600.
+        if [[ "$(ls -ld -- "$f" 2>/dev/null)" =~ ^.{10}\+ ]] && ! chmod g+rw -- "$f"; then
             rm -f -- "$f"
             return 1
         fi
