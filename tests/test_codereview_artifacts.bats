@@ -60,6 +60,6 @@ load test_helper
         # awg_mktemp flavour for client files that keeps a directory ACL, #437).
         run grep -cE 'tmp_png=\$\(awg_mktemp_client "\$AWG_DIR"\)' "$BATS_TEST_DIRNAME/../$f"
         [ "$status" -eq 0 ]
-        [ "$output" -ge 2 ] || { echo "$f: expected 2 awg_mktemp QR sites, got $output"; false; }
+        [ "$output" -ge 2 ] || { echo "$f: expected 2 awg_mktemp_client QR sites, got $output"; false; }
     done
 }
