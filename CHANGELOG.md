@@ -12,6 +12,10 @@
 
 ## [Unreleased]
 
+## [6.4.1] - 2026-11-30
+
+**v6.4.1** - файлы клиентов сохраняют ACL каталога `/root/awg`: отдельный пользователь, например бот, читает их после `add`, `regen`, `modify`, `expiry` и `restore`.
+
 ### Исправлено
 
 - Файлы клиентов больше не сбивают ACL на `/root/awg/` ([#437](https://github.com/bivlked/amneziawg-installer/issues/437), продолжение [#256](https://github.com/bivlked/amneziawg-installer/issues/256)). Если отдельному пользователю, например боту, выдан доступ через default ACL, он теперь читает `.conf`, `.png`, `.vpnuri` и `.vpnuri.png` клиента и метку срока в `expiry/` после `add`, `regen`, `modify`, `expiry` и `restore`, без ручного `setfacl` после каждой команды. Раньше временный файл создавался с режимом 0600, а после записи шёл `chmod 600`, и маска ACL обнулялась: запись пользователя оставалась, но не действовала. Теперь файл сразу создаётся с нужными правами и без `chmod` после. Без ACL файлы, как и раньше, `600`; остальным пользователям они закрыты, даже если default ACL каталога пускает их на чтение. Повторный запуск установщика тоже больше не обнуляет ACL на `/root/awg/` и файлах клиентов, только снимает права остальных. Ключи остаются `600` в любом случае.
@@ -2454,7 +2458,8 @@ Hardening-фиксы надёжности и безопасности по ре�
 - Диагностический отчет (`--diagnostic`).
 - Полная деинсталляция (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...HEAD
+[6.4.1]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...v6.4.1
 [6.4.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.13...v6.4.0
 [6.3.13]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.12...v6.3.13
 [6.3.12]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.11...v6.3.12
