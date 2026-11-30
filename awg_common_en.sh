@@ -66,23 +66,7 @@ awg_mktemp() {
     local dir="${1:-}" f
     if [[ -n "$dir" ]]; then
         mkdir -p "$dir" 2>/dev/null
-        # mktemp creates the file atomically (O_EXCL) with mode 0600: the
-        # other class is shut out from the first instant, even when the
-        # directory's default ACL lets it in, so a client key written to the
-        # file later cannot be read through a descriptor opened in advance.
-        # mktemp names any failure itself (no space, read-only, no rights).
         f=$(mktemp -p "$dir") || return 1
-        # With a default ACL on the directory the 0600 mode zeroes the ACL
-        # mask, and rights given through the ACL (to a bot, say) do not apply
-        # (issue #437). Give the mask back as rw: with the usual directory mask
-        # (the union of the entries) these are the rights inheritance would
-        # give. On a file with an ACL the owning group has its own entry, not
-        # these bits, and others get nothing. Without an ACL (no + in ls -l)
-        # the file stays 600.
-        if [[ "$(ls -ld -- "$f" 2>/dev/null)" =~ ^.{10}\+ ]] && ! chmod g+rw -- "$f"; then
-            rm -f -- "$f"
-            return 1
-        fi
     else
         f=$(mktemp) || return 1
     fi
@@ -93,8 +77,28 @@ awg_mktemp() {
     echo "$f"
 }
 
+# awg_mktemp_client <dir>: a temp file for the files of a client (.conf, QR,
+# .vpnuri, expiry stamp). Like awg_mktemp, mktemp creates it atomically
+# (O_EXCL) with mode 0600, so the other class is shut out from the first
+# instant. With a default ACL on the directory mode 0600 zeroes the ACL mask
+# and rights given through the ACL (to a bot, say) do not apply (issue #437),
+# so here the mask is given back as rw: with the usual directory mask (the
+# union of the entries) these are the rights inheritance would give. Without
+# an ACL (no + in ls -l) the file stays 600. For client files only: temp
+# files of the server config and of keys come from awg_mktemp, where the mask
+# stays empty, so no one but root can read a key while it is being written.
+awg_mktemp_client() {
+    local f
+    f=$(awg_mktemp "$1") || return 1
+    if [[ "$(ls -ld -- "$f" 2>/dev/null)" =~ ^.{10}\+ ]] && ! chmod g+rw -- "$f"; then
+        rm -f -- "$f"
+        return 1
+    fi
+    echo "$f"
+}
+
 # awg_copy_inherit <source> <target> [temp dir]: a copy of a file whose mode
-# is set when it is created (awg_mktemp, then mv) instead of being taken from
+# is set when it is created (awg_mktemp_client, then mv) instead of being taken from
 # the source as cp -a does. A file from an archive thus gets the default ACL
 # of the directory (issue #437); without an ACL it is 600. The modification
 # time is carried over from the source. The temp dir defaults to the target's
@@ -104,7 +108,7 @@ awg_mktemp() {
 awg_copy_inherit() {
     local src="$1" dst="$2" tdir="${3:-}" tmp
     [[ -n "$tdir" ]] || tdir=$(dirname -- "$dst")
-    tmp=$(awg_mktemp "$tdir") || return 1
+    tmp=$(awg_mktemp_client "$tdir") || return 1
     if ! cat -- "$src" > "$tmp"; then
         rm -f -- "$tmp"
         return 1
@@ -3962,7 +3966,7 @@ render_client_config() {
 
     # temp in the client config dir ($AWG_DIR) -> mv = atomic rename.
     local tmpfile
-    tmpfile=$(awg_mktemp "$AWG_DIR") || { log_error "mktemp failed"; return 1; }
+    tmpfile=$(awg_mktemp_client "$AWG_DIR") || { log_error "mktemp failed"; return 1; }
 
     local address_line
     if [[ -n "$client_ipv6" ]]; then
@@ -5253,7 +5257,7 @@ generate_qr() {
     # on one filesystem) AND registers it in the shared cleanup registry, so a
     # SIGKILL between qrencode and mv leaves no orphan tmp.
     local tmp_png
-    tmp_png=$(awg_mktemp "$AWG_DIR") || { log_error "mktemp error for QR '$name'"; return 1; }
+    tmp_png=$(awg_mktemp_client "$AWG_DIR") || { log_error "mktemp error for QR '$name'"; return 1; }
     if ! qrencode -t png -o "$tmp_png" < "$conf_file"; then
         log_error "Failed to generate QR code for '$name'"
         rm -f "$tmp_png"
@@ -5505,7 +5509,7 @@ generate_vpn_uri() {
     # Write via tmp + atomic mv (like .conf/.png) so an interrupted write never
     # leaves an empty/truncated .vpnuri on top of a working one.
     local _uri_tmp
-    _uri_tmp=$(awg_mktemp "$AWG_DIR") || { log_error "mktemp error for vpn:// URI '$name'"; return 1; }
+    _uri_tmp=$(awg_mktemp_client "$AWG_DIR") || { log_error "mktemp error for vpn:// URI '$name'"; return 1; }
     printf '%s\n' "$vpn_uri" > "$_uri_tmp" || { rm -f "$_uri_tmp"; log_error "Error writing vpn:// URI for '$name'"; return 1; }
     if ! mv -f "$_uri_tmp" "$uri_file"; then
         rm -f "$_uri_tmp"
@@ -5539,7 +5543,7 @@ generate_qr_vpnuri() {
     fi
 
     # tmp via awg_mktemp (shared cleanup registry + atomic mv on the same FS).
-    tmp_png=$(awg_mktemp "$AWG_DIR") || { log_error "mktemp error for vpn:// QR '$name'"; return 1; }
+    tmp_png=$(awg_mktemp_client "$AWG_DIR") || { log_error "mktemp error for vpn:// QR '$name'"; return 1; }
 
     # qrencode flags for long vpn:// URIs with PSK (issue #72):
     #   -8    single 8-bit byte mode. Without it qrencode's optimizer splits the
@@ -6949,12 +6953,12 @@ set_client_expiry() {
         log_error "Failed to create $EXPIRY_DIR"
         return 1
     }
-    # The stamp is born with the right mode (awg_mktemp + mv), no chmod after:
+    # The stamp is born with the right mode (awg_mktemp_client + mv), no chmod after:
     # chmod would reset the mask of a default ACL on the directory (issue #437).
     # The temp file goes to AWG_DIR, not expiry/: cron walks expiry/* (as in
     # manage expiry).
     local _exp_tmp
-    _exp_tmp=$(awg_mktemp "$AWG_DIR") || {
+    _exp_tmp=$(awg_mktemp_client "$AWG_DIR") || {
         log_error "Failed to write expiry for '$name'"
         return 1
     }

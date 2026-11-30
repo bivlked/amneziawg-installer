@@ -4712,7 +4712,11 @@ client_expiry_cmd() {
             return 1
         fi
         # Временный файл - в AWG_DIR, а не в expiry/: крон перебирает expiry/*.
-        if ! mkdir -p "${efile%/*}" || ! tmp=$(awg_mktemp "$AWG_DIR") \
+        # awg_mktemp_client (6.4.1) сохраняет ACL каталога для метки (issue #437);
+        # со старой библиотекой без неё - прежний awg_mktemp.
+        local _mk=awg_mktemp
+        declare -F awg_mktemp_client > /dev/null && _mk=awg_mktemp_client
+        if ! mkdir -p "${efile%/*}" || ! tmp=$("$_mk" "$AWG_DIR") \
             || ! printf '%s\n' "$new" > "$tmp" || ! mv -f "$tmp" "$efile"; then
             [[ -n "${tmp:-}" ]] && rm -f "$tmp"
             exec {lock_fd}>&-

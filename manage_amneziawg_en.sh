@@ -4774,7 +4774,11 @@ client_expiry_cmd() {
             return 1
         fi
         # The temp file goes to AWG_DIR, not expiry/: the cron job walks expiry/*.
-        if ! mkdir -p "${efile%/*}" || ! tmp=$(awg_mktemp "$AWG_DIR") \
+        # awg_mktemp_client (6.4.1) keeps the directory ACL for the stamp (issue
+        # #437); with an older library that lacks it, the old awg_mktemp.
+        local _mk=awg_mktemp
+        declare -F awg_mktemp_client > /dev/null && _mk=awg_mktemp_client
+        if ! mkdir -p "${efile%/*}" || ! tmp=$("$_mk" "$AWG_DIR") \
             || ! printf '%s\n' "$new" > "$tmp" || ! mv -f "$tmp" "$efile"; then
             [[ -n "${tmp:-}" ]] && rm -f "$tmp"
             exec {lock_fd}>&-

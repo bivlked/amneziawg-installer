@@ -1,8 +1,11 @@
 #!/usr/bin/env bats
-# awg_mktemp <dir> and awg_copy_inherit (#437). mktemp creates the file
-# atomically with mode 0600, so the other class never has access, not even for
-# an instant. With a default ACL on the directory awg_mktemp gives the ACL mask
-# back (rw), so the named entries apply; without an ACL the file stays 600.
+# awg_mktemp_client <dir>, awg_mktemp <dir> and awg_copy_inherit (#437). Both
+# temp helpers use mktemp: the file is created atomically with mode 0600, so the
+# other class never has access, not even for an instant. For client files,
+# awg_mktemp_client gives the ACL mask back (rw) when the directory has a
+# default ACL, so the named entries apply; without an ACL the file stays 600.
+# awg_mktemp (server config and key temps) leaves the mask empty: a named user
+# must not read a key while it is being written.
 
 # shellcheck disable=SC2154  # $stderr is set by `run --separate-stderr`
 
@@ -37,7 +40,7 @@ _acl_ok() {
 _t_mode() {
     _lib "$1"
     umask 022
-    run --separate-stderr awg_mktemp "$D"
+    run --separate-stderr "${2:-awg_mktemp_client}" "$D"
     [ "$status" -eq 0 ]
     [ -f "$output" ]
     [[ "$output" == "$D"/* ]]
@@ -52,7 +55,7 @@ _t_acl() {
     umask 022
     chmod 755 "$D"
     setfacl -d -m u:65534:rx,o::r "$D"
-    run --separate-stderr awg_mktemp "$D"
+    run --separate-stderr awg_mktemp_client "$D"
     [ "$status" -eq 0 ]
     acl=$(getfacl -n "$output" 2> /dev/null)
     [[ "$acl" == *"user:65534:r-x"* ]] || { echo "$acl"; return 1; }
@@ -61,11 +64,24 @@ _t_acl() {
     [[ "$acl" == *"other::---"* ]] || { echo "others: $acl"; return 1; }
 }
 
+# the plain helper, used for the server config and keys, keeps the mask empty
+_t_acl_plain() {
+    local acl
+    _lib "$1"
+    chmod 755 "$D"
+    setfacl -d -m u:65534:rx,o::r "$D"
+    run --separate-stderr awg_mktemp "$D"
+    [ "$status" -eq 0 ]
+    acl=$(getfacl -n "$output" 2> /dev/null)
+    [[ "$acl" == *"user:65534:r-x"*"#effective:---"* ]] || { echo "not closed: $acl"; return 1; }
+    [[ "$acl" == *"other::---"* ]] || { echo "others: $acl"; return 1; }
+}
+
 _t_unwritable() {
     [ "$(id -u)" -ne 0 ] || skip "root writes anywhere"
     _lib "$1"
     chmod 500 "$D"
-    run --separate-stderr awg_mktemp "$D"
+    run --separate-stderr awg_mktemp_client "$D"
     [ "$status" -eq 1 ]
     [[ "$stderr" == *ermission* ]] || { echo "stderr: $stderr"; return 1; }
     [ -z "$(ls -A "$D")" ]
@@ -95,19 +111,29 @@ _t_copy_missing() {
     [ -z "$(ls -A "$D")" ]
 }
 
-@test "awg_common.sh: awg_mktemp makes a 600 file even under umask 022" { _t_mode awg_common.sh; }
-@test "awg_common_en.sh: awg_mktemp makes a 600 file even under umask 022" { _t_mode awg_common_en.sh; }
-@test "awg_common.sh: awg_mktemp keeps a default ACL in force for named users and closed for others" {
+@test "awg_common.sh: awg_mktemp_client makes a 600 file even under umask 022" { _t_mode awg_common.sh; }
+@test "awg_common_en.sh: awg_mktemp_client makes a 600 file even under umask 022" { _t_mode awg_common_en.sh; }
+@test "awg_common.sh: awg_mktemp makes a 600 file even under umask 022" { _t_mode awg_common.sh awg_mktemp; }
+@test "awg_common_en.sh: awg_mktemp makes a 600 file even under umask 022" { _t_mode awg_common_en.sh awg_mktemp; }
+@test "awg_common.sh: awg_mktemp_client keeps a default ACL in force for named users and closed for others" {
     _acl_ok || skip "setfacl is not available or the file system has no ACL"
     _t_acl awg_common.sh
 }
-@test "awg_common_en.sh: awg_mktemp keeps a default ACL in force for named users and closed for others" {
+@test "awg_common_en.sh: awg_mktemp_client keeps a default ACL in force for named users and closed for others" {
     _acl_ok || skip "setfacl is not available or the file system has no ACL"
     _t_acl awg_common_en.sh
 }
-@test "awg_common.sh: awg_mktemp fails on a directory it cannot write and names the cause" { _t_unwritable awg_common.sh; }
-@test "awg_common_en.sh: awg_mktemp fails on a directory it cannot write and names the cause" { _t_unwritable awg_common_en.sh; }
+@test "awg_common.sh: awg_mktemp_client fails on a directory it cannot write and names the cause" { _t_unwritable awg_common.sh; }
+@test "awg_common_en.sh: awg_mktemp_client fails on a directory it cannot write and names the cause" { _t_unwritable awg_common_en.sh; }
 @test "awg_common.sh: awg_copy_inherit copies bytes and time, makes 600, keeps the temp dir clean" { _t_copy awg_common.sh; }
 @test "awg_common_en.sh: awg_copy_inherit copies bytes and time, makes 600, keeps the temp dir clean" { _t_copy awg_common_en.sh; }
 @test "awg_common.sh: awg_copy_inherit fails on a missing source and leaves no temp file" { _t_copy_missing awg_common.sh; }
 @test "awg_common_en.sh: awg_copy_inherit fails on a missing source and leaves no temp file" { _t_copy_missing awg_common_en.sh; }
+@test "awg_common.sh: awg_mktemp keeps the ACL mask empty for server and key temp files" {
+    _acl_ok || skip "setfacl is not available or the file system has no ACL"
+    _t_acl_plain awg_common.sh
+}
+@test "awg_common_en.sh: awg_mktemp keeps the ACL mask empty for server and key temp files" {
+    _acl_ok || skip "setfacl is not available or the file system has no ACL"
+    _t_acl_plain awg_common_en.sh
+}
