@@ -81,6 +81,7 @@ awg_mktemp() {
             f=$(mktemp -u -p "$dir") || return 1
             if [[ -e "$f" || -L "$f" ]]; then
                 f=""
+                _err=""
                 continue
             fi
             if _err=$( { ( umask 077; set -C; : > "$f" ); } 2>&1 ); then
@@ -102,8 +103,10 @@ awg_mktemp() {
             return 1
         fi
         # Taken names are skipped above, but between that check and the open a
-        # non-regular file (FIFO, device) may take the name: set -C opens it
-        # without O_EXCL, and such a file is no use here.
+        # non-regular file may take the name: set -C opens it without O_EXCL.
+        # This check catches a device; on a FIFO with no reader the open would
+        # hang before it, only the 700 mode of the directory guards against
+        # that (only root can plant one).
         if [[ ! -f "$f" || -L "$f" ]]; then
             printf 'awg_mktemp: %s - not a regular file\n' "$f" >&2
             return 1

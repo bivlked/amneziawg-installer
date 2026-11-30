@@ -78,7 +78,8 @@ _t_taken_always() {
 
 _t_fifo() {
     mkfifo "$D/pipe"
-    # in a child with a time limit: an open of the FIFO would block forever
+    # an existing FIFO is skipped as a taken name before any open; in a child
+    # with a time limit, since an open of the FIFO would block forever
     run --separate-stderr env L="$BATS_TEST_DIRNAME/../$1" P="$D/pipe" DD="$D" timeout 10 bash -c         'source "$L"; mktemp() { [[ "$1" == -u ]] && { echo "$P"; return 0; }; command mktemp "$@"; }; awg_mktemp "$DD"'
     [ "$status" -eq 1 ]
     [ -p "$D/pipe" ]
@@ -126,8 +127,8 @@ _t_copy_missing() {
 @test "awg_common_en.sh: awg_mktemp takes another name when the first is taken and leaves it alone" { _t_taken_then_free awg_common_en.sh; }
 @test "awg_common.sh: awg_mktemp gives up when every name is taken" { _t_taken_always awg_common.sh; }
 @test "awg_common_en.sh: awg_mktemp gives up when every name is taken" { _t_taken_always awg_common_en.sh; }
-@test "awg_common.sh: awg_mktemp refuses a FIFO in place of the name and does not hang on it" { _t_fifo awg_common.sh; }
-@test "awg_common_en.sh: awg_mktemp refuses a FIFO in place of the name and does not hang on it" { _t_fifo awg_common_en.sh; }
+@test "awg_common.sh: awg_mktemp treats an existing FIFO as a taken name and does not open it" { _t_fifo awg_common.sh; }
+@test "awg_common_en.sh: awg_mktemp treats an existing FIFO as a taken name and does not open it" { _t_fifo awg_common_en.sh; }
 @test "awg_common.sh: awg_mktemp stops at once on a directory it cannot write and names the cause" { _t_unwritable awg_common.sh; }
 @test "awg_common_en.sh: awg_mktemp stops at once on a directory it cannot write and names the cause" { _t_unwritable awg_common_en.sh; }
 @test "awg_common.sh: awg_copy_inherit copies bytes and time, makes 600, keeps the temp dir clean" { _t_copy awg_common.sh; }

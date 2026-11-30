@@ -69,7 +69,7 @@ MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
 # Проверяются в step5_download_scripts() после curl.
 # Если AWG_BRANCH переопределён (не v$SCRIPT_VERSION), проверка пропускается.
 # Формат: sha256sum output (hex, 64 chars).
-COMMON_SCRIPT_SHA256="05c22dfd9350a8c6dbc70d23d225d326ca2c33fbb14442fe8d588458ba2dae06"
+COMMON_SCRIPT_SHA256="dd3c2b18a2da8e1b27373771fb1ba87b2f536fdbc96ab8a5cd39dc5063b6f072"
 MANAGE_SCRIPT_SHA256="7c916ac4e57e59cc05260969fc72ae6fdc0c154b38cb53059f0541deeda31e33"
 
 # Пин модуля для ядер старее 6.7 без готового пакета (H0, 31 jul 2026). Модуль
