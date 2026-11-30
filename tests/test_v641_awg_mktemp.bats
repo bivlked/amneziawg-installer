@@ -5,6 +5,8 @@
 # retried with another one; any other failure stops at once and shows its
 # cause, as mktemp did. Others never get anything.
 
+# shellcheck disable=SC2154  # $stderr is set by `run --separate-stderr`
+
 load test_helper
 
 bats_require_minimum_version 1.5.0
