@@ -40,6 +40,11 @@ ListenPort = 39743
 CONF
 }
 
+FWD='iptables -I FORWARD -i %i -j ACCEPT'
+MASQ='iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE'
+FOREIGN='iptables -t nat -I POSTROUTING -s 192.168.50.0/24 -o eth1 -j SNAT --to-source 192.0.2.9'
+managed_snat() { printf 'iptables -t nat -I POSTROUTING -s 10.9.9.1/24 -o eth0 -j SNAT --to-source %s' "$1"; }
+
 teardown() {
     rm -rf "$TEST_DIR" "${MGMT_DIR:-}"
 }
@@ -78,12 +83,26 @@ _addresses() {
 
 _both_set() {
     echo "export AWG_ENDPOINT='203.0.113.1'" >> "$MGMT_DIR/awg/awgsetup_cfg.init"
-    echo 'PostUp = iptables -t nat -I POSTROUTING -s 10.9.9.0/24 -o eth0 -j SNAT --to-source 198.51.100.7' >> "$MGMT_DIR/awg/awg0.conf"
+    # the PostUp line as render_server_config and manage exit-ip write it
+    echo "PostUp = $FWD; $MASQ; $(managed_snat 198.51.100.7)" >> "$MGMT_DIR/awg/awg0.conf"
     _addresses "$1" '"203.0.113.1"' '"198.51.100.7"' || return 1
     [ "$(echo "$output" | jq -r .ok)" = false ] || { echo "$1: the sandbox check was expected to fail"; return 1; }
 }
 @test "check --json: endpoint from AWG_ENDPOINT and exit_ip from the SNAT rule, also with ok:false (RU+EN)" {
     require_jq; each_manage _both_set
+}
+
+# Someone else's SNAT rule (another subnet or interface) is not the exit address
+# of manage exit-ip, even when it comes first: the same match change_exit_ip uses.
+_foreign_snat() {
+    echo "PostUp = $FWD; $MASQ; $FOREIGN; $(managed_snat 198.51.100.7)" >> "$MGMT_DIR/awg/awg0.conf"
+    _addresses "$1" null '"198.51.100.7"' || return 1
+    setup_check_env
+    echo "PostUp = $FWD; $MASQ; $FOREIGN" >> "$MGMT_DIR/awg/awg0.conf"
+    _addresses "$1" null null
+}
+@test "check --json: exit_ip ignores a foreign SNAT rule before the managed one, and alone (RU+EN)" {
+    require_jq; each_manage _foreign_snat
 }
 
 _none_set() {

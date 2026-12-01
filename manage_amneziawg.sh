@@ -1863,7 +1863,7 @@ check_server() {
     # Адрес выхода (I#384): правило SNAT в PostUp есть, а адреса на интерфейсе нет -
     # трафик клиентов наружу не идёт, хотя сервис active и рукопожатия проходят.
     local _exit_ip
-    _exit_ip=$(grep -E '^PostUp[[:space:]]*=' "$SERVER_CONF_FILE" 2>/dev/null | tr -d '\r' | grep -oE 'SNAT --to-source [0-9.]+' | head -1 | awk '{print $3}')
+    _exit_ip=$(_exit_ip_current)
     if [[ -n "$_exit_ip" ]]; then
         log "Адрес выхода:"
         if _exit_ifaddrs | grep -qxF -- "$_exit_ip"; then
@@ -3776,6 +3776,16 @@ _exit_ifaddrs() {
     ip -4 -o addr show 2>/dev/null | awk '$2 !~ /^(awg|wg|lo)/ {for(i=1;i<NF;i++) if($i=="inet"){split($(i+1),a,"/"); print a[1]}}'
 }
 _exit_rule() { printf 'iptables -t nat -%s POSTROUTING -s %s -o %s -j SNAT --to-source %s' "$1" "$2" "$3" "$4"; }
+# Адрес выхода из правила manage exit-ip: SNAT для своей подсети и своего
+# интерфейса, тем же сопоставлением, что в change_exit_ip. Чужие правила SNAT
+# в PostUp не в счёт, даже если стоят раньше. Нет правила - пустая строка.
+_exit_ip_current() {
+    local nic subnet
+    nic=$(grep -E '^PostUp[[:space:]]*=' "$SERVER_CONF_FILE" 2>/dev/null | tr -d '\r' | grep -oE 'iptables -t nat -A POSTROUTING -o [A-Za-z0-9._-]+ -j MASQUERADE' | head -1 | awk '{print $7}')
+    subnet=$(awk -F= '/^[[:space:]]*Address[[:space:]]*=/{gsub(/[[:space:]\r]/,"",$2); split($2,a,","); print a[1]; exit}' "$SERVER_CONF_FILE" 2>/dev/null)
+    [[ -n "$nic" && "$subnet" =~ ^[0-9.]+/[0-9]+$ ]] || return 0
+    grep -E '^PostUp[[:space:]]*=' "$SERVER_CONF_FILE" 2>/dev/null | tr -d '\r' | grep -oE -- "-s ${subnet//./[.]} -o ${nic//./[.]} -j SNAT --to-source [0-9.]+" | head -1 | awk '{print $NF}'
+}
 _exit_prefix_mask() {
     local p="$1" m=0 i
     for (( i = 0; i < 32; i++ )); do (( i < p )) && m=$(( m | (1 << (31 - i)) )); done
