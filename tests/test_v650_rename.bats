@@ -435,6 +435,21 @@ _remove_plain() {
     require_jq; each_manage _remove_plain
 }
 
+# No lock for the cleanup (another add or rename holds it): the files are kept,
+# not deleted blind, and the error names them; rc 1 so automation notices.
+_remove_no_lock() {
+    make_alice_full
+    LIB_APPEND='_expiry_cleanup_if_absent() { return 1; }' manage "$1" remove alice --yes --json
+    [ "$status" -eq 1 ] || { echo "$1: rc $status"; return 1; }
+    [ -f "$A/alice.conf" ] && [ -f "$K/alice.private" ] && [ -f "$E/alice" ] || { echo "$1: files deleted without the lock"; return 1; }
+    ! grep -qxF '#_Name = alice' "$A/awg0.conf" || { echo "$1: peer not removed"; return 1; }
+    [[ "$stderr" == *ERROR*"$A/alice.conf"* ]] || { echo "$1: error does not name the files: $stderr"; return 1; }
+    [ "$(echo "$output" | jq -r '.ok, .removed, .results[0].status' | tr '\n' ' ')" = "false 1 removed " ] || { echo "$1: json $output"; return 1; }
+}
+@test "remove without the cleanup lock keeps the files, names them and fails (RU+EN)" {
+    require_jq; each_manage _remove_no_lock
+}
+
 # ---------- name length on Android ----------
 
 _long_name_warns() {

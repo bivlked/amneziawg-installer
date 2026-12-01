@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- `remove` no longer deletes the files and expiry of a client that took the same name while the removal ran. `remove` drops the peer and deletes the files and the expiry stamp right after, and if `add` or the new `rename` gave the name to another client in that moment, its expiry was lost and the client silently became permanent. Now the files and the stamp go under the config lock and only while the name is absent from the config, as the cron job for expired clients has long done.
+- `remove` no longer deletes the files and expiry of a client that took the same name while the removal ran. `remove` drops the peer and deletes the files and the expiry stamp right after, and if `add` or the new `rename` gave the name to another client in that moment, its expiry was lost and the client silently became permanent. Now the files and the stamp go under the config lock and only while the name is absent from the config, as the cron job for expired clients has long done. If the lock cannot be acquired, the files stay, the command names them and exits with code 1.
 
 ## [6.4.1] - 2026-12-01
 

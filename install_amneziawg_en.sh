@@ -72,7 +72,7 @@ MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
 # Verification is skipped when AWG_BRANCH is overridden (test branch).
 # Format: sha256sum output (hex, 64 chars).
 COMMON_SCRIPT_SHA256="9a329b68078eb817a167624420729ed3baed1fd2e8b688431fd2187b4ee0dd4a"
-MANAGE_SCRIPT_SHA256="e39c23fcaf5d50904af9139cbeea525b02e431267c2794a2645648bee3b1afbf"
+MANAGE_SCRIPT_SHA256="7272c40648613beba938a1e35d272995b4e37d7a073913648805d26b0d3b0ed0"
 
 # Module pin for kernels older than 6.7 with no prebuilt (H0, 31 jul 2026). The
 # PPA module is not used there (see _kernel_supports_awg3); the module is built

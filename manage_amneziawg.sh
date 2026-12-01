@@ -5369,9 +5369,10 @@ case $COMMAND in
                     if (( _rm_cl == 2 )); then
                         log_warn "Имя '$_rname' уже занял другой клиент (rename или add во время удаления): его файлы и срок оставлены."
                     elif (( _rm_cl != 0 )); then
-                        # Блокировку не дали: зачистка без неё, как было до 6.5.0.
-                        _remove_client_files "$_rname"
-                        remove_client_expiry "$_rname"
+                        # Блокировку не дали: удалять вслепую нельзя, имя мог уже
+                        # занять другой клиент. Файлы оставляем и называем, код 1.
+                        log_error "Клиент '$_rname' снят с сервера, но его файлы не удалены: блокировка конфига не получена. Если клиента '$_rname' нет в list, удалите вручную: $AWG_DIR/${_rname}.conf, .png, .vpnuri, .vpnuri.png, $KEYS_DIR/${_rname}.private, .public, ${EXPIRY_DIR:-$AWG_DIR/expiry}/${_rname}"
+                        _cmd_rc=1
                     fi
                     log "Клиент '$_rname' удалён."
                     ((_removed++))

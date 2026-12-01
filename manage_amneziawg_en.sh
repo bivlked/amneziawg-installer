@@ -5444,9 +5444,10 @@ case $COMMAND in
                     if (( _rm_cl == 2 )); then
                         log_warn "The name '$_rname' is already taken by another client (rename or add during the removal): its files and expiry are kept."
                     elif (( _rm_cl != 0 )); then
-                        # No lock: clean up without it, as before 6.5.0.
-                        _remove_client_files "$_rname"
-                        remove_client_expiry "$_rname"
+                        # No lock: deleting blind is not allowed, another client
+                        # may hold the name by now. Keep the files, name them, rc 1.
+                        log_error "Client '$_rname' was removed from the server, but its files were not deleted: the config lock was not acquired. If client '$_rname' is not in list, delete them by hand: $AWG_DIR/${_rname}.conf, .png, .vpnuri, .vpnuri.png, $KEYS_DIR/${_rname}.private, .public, ${EXPIRY_DIR:-$AWG_DIR/expiry}/${_rname}"
+                        _cmd_rc=1
                     fi
                     log "Client '$_rname' removed."
                     ((_removed++))
