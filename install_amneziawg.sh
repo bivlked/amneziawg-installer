@@ -8,8 +8,8 @@ fi
 # ==============================================================================
 # Скрипт для установки и настройки AmneziaWG 3.x (3.1 по умолчанию; 2.0 по флагу, а также на ядрах старее 6.7 и на 32-битном ARM) на Ubuntu/Debian серверах
 # Автор: @bivlked
-# Версия: 6.4.0
-# Дата: 2026-11-29
+# Версия: 6.4.1
+# Дата: 2026-12-01
 # Репозиторий: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
@@ -39,7 +39,7 @@ _awg_ensure_sbin_path() {
 }
 _awg_ensure_sbin_path
 
-SCRIPT_VERSION="6.4.0"
+SCRIPT_VERSION="6.4.1"
 AWG_DIR="/root/awg"
 CONFIG_FILE="$AWG_DIR/awgsetup_cfg.init"
 STATE_FILE="$AWG_DIR/setup_state"
@@ -69,8 +69,8 @@ MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
 # Проверяются в step5_download_scripts() после curl.
 # Если AWG_BRANCH переопределён (не v$SCRIPT_VERSION), проверка пропускается.
 # Формат: sha256sum output (hex, 64 chars).
-COMMON_SCRIPT_SHA256="1990b0431f9b44bbadb165ab353f6e4dc6137b51697425dbf83e1c8cc55e60e9"
-MANAGE_SCRIPT_SHA256="476190600a660ce1b49a9c60205d4727b8731ebaa292f549ab0462dafb073858"
+COMMON_SCRIPT_SHA256="49ba31a64bae1ea48e760f6f522e27b28950f0067dff4a22b4c845f94720d8fe"
+MANAGE_SCRIPT_SHA256="32630a35139d5460aaf138760c8e8c1ae41229665f22f7c20f8bfba9d675d626"
 
 # Пин модуля для ядер старее 6.7 без готового пакета (H0, 31 jul 2026). Модуль
 # из PPA там не используется (см. _kernel_supports_awg3): модуль собирается из
@@ -5047,14 +5047,27 @@ setup_improved_firewall() {
 
 secure_files() {
     log "Установка безопасных прав доступа..."
-    chmod 700 "$AWG_DIR" 2>/dev/null
+    # _sf_mode <700|600> <путь>: без ACL - chmod на режим; с ACL (знак + в ls -l)
+    # только снять права остальных и оставить группу: у такого файла она и есть
+    # маска ACL, chmod 700/600 обнулил бы её, и права, выданные через ACL
+    # (например, боту), перестали бы действовать (issue #437).
+    _sf_mode() {
+        if [[ "$(ls -ld -- "$2" 2>/dev/null)" =~ ^.{10}\+ ]]; then
+            if [[ "$1" == 700 ]]; then chmod u+rwx,o= -- "$2" 2>/dev/null; else chmod u+rw,o= -- "$2" 2>/dev/null; fi
+        else
+            chmod "$1" -- "$2" 2>/dev/null
+        fi
+        return 0
+    }
+    _sf_mode 700 "$AWG_DIR"
     chmod 700 /etc/amnezia 2>/dev/null
     chmod 700 /etc/amnezia/amneziawg 2>/dev/null
     chmod 600 /etc/amnezia/amneziawg/*.conf 2>/dev/null
-    find "$AWG_DIR" -name "*.conf" -type f -exec chmod 600 {} \; 2>/dev/null
+    local _sf
+    while IFS= read -r -d '' _sf; do
+        _sf_mode 600 "$_sf"
+    done < <(find "$AWG_DIR" -type f \( -name "*.conf" -o -name "*.png" -o -name "*.vpnuri" \) -print0 2>/dev/null)
     find "$AWG_DIR" -name "*.key" -type f -exec chmod 600 {} \; 2>/dev/null
-    find "$AWG_DIR" -name "*.png" -type f -exec chmod 600 {} \; 2>/dev/null
-    find "$AWG_DIR" -name "*.vpnuri" -type f -exec chmod 600 {} \; 2>/dev/null
     if [[ -d "$KEYS_DIR" ]]; then
         chmod 700 "$KEYS_DIR" 2>/dev/null
         chmod 600 "$KEYS_DIR"/* 2>/dev/null

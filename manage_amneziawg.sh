@@ -8,14 +8,14 @@ fi
 # ==============================================================================
 # Скрипт для управления пользователями (пирами) AmneziaWG 3.x и 2.0
 # Автор: @bivlked
-# Версия: 6.4.0
-# Дата: 2026-11-29
+# Версия: 6.4.1
+# Дата: 2026-12-01
 # Репозиторий: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
 # --- Безопасный режим и Константы ---
 # shellcheck disable=SC2034
-SCRIPT_VERSION="6.4.0"
+SCRIPT_VERSION="6.4.1"
 set -o pipefail
 # awg show раскрашивает подписи, если в окружении WG_COLOR_MODE=always, даже при
 # выводе в канал. Тогда фильтр секретов не узнаёт «header protection key» и
@@ -765,7 +765,18 @@ _restore_do_rollback() {
         log_error "Откат: серверный конфиг не возвращён в $_scdir. Он есть в снимке $_snap (каталог server/)."
         _inc=1
     fi
-    if compgen -G "$_rtd/clients/*" >/dev/null && ! cp -a "$_rtd/clients/"* "$AWG_DIR/" 2>/dev/null; then
+    # Файлы клиентов и метки срока - через awg_copy_inherit, как в restore
+    # (issue #437): снимок распакован без ACL, и под umask 077 у root cp -a
+    # дал бы им пустую маску, то есть отнял бы доступ, выданный через ACL.
+    local _rf _cf_bad=0
+    if [[ -d "$_rtd/clients" ]]; then
+        for _rf in "$_rtd/clients/"*; do
+            [[ -f "$_rf" ]] || continue
+            awg_copy_inherit "$_rf" "$AWG_DIR/${_rf##*/}" 2>/dev/null || _cf_bad=1
+        done
+        chmod 600 "$CONFIG_FILE" 2>/dev/null
+    fi
+    if (( _cf_bad )); then
         log_error "Откат: клиентские файлы не возвращены в $AWG_DIR. Они есть в снимке $_snap (каталог clients/)."
         _inc=1
     fi
@@ -814,7 +825,12 @@ _restore_do_rollback() {
     fi
     if [[ -d "$_rtd/expiry" ]]; then
         mkdir -p "$_edir"
-        if compgen -G "$_rtd/expiry/*" >/dev/null && ! cp -a "$_rtd/expiry"/* "$_edir/" 2>/dev/null; then
+        local _ef_bad=0
+        for _ef in "$_rtd/expiry"/*; do
+            [[ -f "$_ef" ]] || continue
+            awg_copy_inherit "$_ef" "$_edir/${_ef##*/}" "$AWG_DIR" 2>/dev/null || _ef_bad=1
+        done
+        if (( _ef_bad )); then
             log_error "Откат: метки срока из снимка не восстановлены в $_edir - проверьте сроки клиентов (manage list)."
             _inc=1
         fi
@@ -875,6 +891,15 @@ _restore_check_candidate() {
 restore_backup() {
     local bf="$1"
     local bd="$AWG_DIR/backups"
+
+    # 🔴 awg_copy_inherit появилась в библиотеке 6.4.1, а _check_common_compat
+    # сверяет только MAJOR.MINOR. На полуобновлённом сервере (свежий manage рядом
+    # со старой библиотекой) restore дошёл бы до копирования клиентов и упал бы
+    # уже после остановки сервиса. Проверяем до любых изменений.
+    if ! declare -F awg_copy_inherit > /dev/null; then
+        log_error "awg_common.sh старше manage_amneziawg.sh (нет awg_copy_inherit): обновите оба скрипта, restore не начат."
+        return 1
+    fi
 
     if [[ -z "$bf" ]]; then
         if ! is_interactive; then
@@ -1159,13 +1184,16 @@ restore_backup() {
         # prune выше уже дал чистую замену, copy просто пропускаем (без compgen
         # голый glob "$td/clients/"* остался бы литералом и уронил cp -> откат).
         if compgen -G "$td/clients/*" > /dev/null; then
-            if ! cp -a "$td/clients/"* "$AWG_DIR/"; then
-                log_error "Ошибка копирования clients — восстановление прервано (запуск отката)."
-                return 1
-            fi
-            chmod 600 "$AWG_DIR"/*.conf 2>/dev/null
-            chmod 600 "$AWG_DIR"/*.png 2>/dev/null
-            chmod 600 "$AWG_DIR"/*.vpnuri 2>/dev/null
+            # Копия через awg_copy_inherit, а не cp -a с chmod 600 после: так
+            # файлы получают default ACL каталога, если он есть (issue #437).
+            local _rf
+            for _rf in "$td/clients/"*; do
+                [[ -f "$_rf" ]] || continue
+                if ! awg_copy_inherit "$_rf" "$AWG_DIR/${_rf##*/}"; then
+                    log_error "Ошибка копирования ${_rf##*/} из clients - восстановление прервано (запуск отката)."
+                    return 1
+                fi
+            done
             chmod 600 "$CONFIG_FILE" 2>/dev/null
             log_debug "Файлы клиентов восстановлены в $AWG_DIR"
         else
@@ -1227,8 +1255,11 @@ restore_backup() {
         # в конфиге и зачищает метку с артефактами сам. Prune здесь был бы небезопасен:
         # и rm, и последующий cp - best-effort (|| true), так что сбой copy после
         # prune молча оставил бы expiry пустым. Сами client-артефакты пруним выше.
-        cp -a "$td/expiry/"* "${EXPIRY_DIR:-$AWG_DIR/expiry}/" 2>/dev/null || true
-        chmod 600 "${EXPIRY_DIR:-$AWG_DIR/expiry}"/* 2>/dev/null
+        local _ef
+        for _ef in "$td/expiry/"*; do
+            [[ -f "$_ef" ]] || continue
+            awg_copy_inherit "$_ef" "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_ef##*/}" "$AWG_DIR" || true
+        done
     fi
     # Метка срока без пары в архиве у клиента, который в архиве ЕСТЬ, осталась
     # от текущего состояния (одноимённый клиент, созданный после бэкапа): без
@@ -4697,7 +4728,11 @@ client_expiry_cmd() {
             return 1
         fi
         # Временный файл - в AWG_DIR, а не в expiry/: крон перебирает expiry/*.
-        if ! mkdir -p "${efile%/*}" || ! tmp=$(awg_mktemp "$AWG_DIR") \
+        # awg_mktemp_client (6.4.1) сохраняет ACL каталога для метки (issue #437);
+        # со старой библиотекой без неё - прежний awg_mktemp.
+        local _mk=awg_mktemp
+        declare -F awg_mktemp_client > /dev/null && _mk=awg_mktemp_client
+        if ! mkdir -p "${efile%/*}" || ! tmp=$("$_mk" "$AWG_DIR") \
             || ! printf '%s\n' "$new" > "$tmp" || ! mv -f "$tmp" "$efile"; then
             [[ -n "${tmp:-}" ]] && rm -f "$tmp"
             exec {lock_fd}>&-

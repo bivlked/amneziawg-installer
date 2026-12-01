@@ -8,14 +8,14 @@ fi
 # ==============================================================================
 # AmneziaWG 3.x and 2.0 peer management script
 # Author: @bivlked
-# Version: 6.4.0
-# Date: 2026-11-29
+# Version: 6.4.1
+# Date: 2026-12-01
 # Repository: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
 # --- Safe mode and Constants ---
 # shellcheck disable=SC2034
-SCRIPT_VERSION="6.4.0"
+SCRIPT_VERSION="6.4.1"
 set -o pipefail
 # awg show colours its labels when WG_COLOR_MODE=always is in the environment,
 # even into a pipe. The secrets filter then does not recognise "header
@@ -776,7 +776,19 @@ _restore_do_rollback() {
         log_error "Rollback: the server config was not returned to $_scdir. It is in the snapshot $_snap (directory server/)."
         _inc=1
     fi
-    if compgen -G "$_rtd/clients/*" >/dev/null && ! cp -a "$_rtd/clients/"* "$AWG_DIR/" 2>/dev/null; then
+    # Client files and expiry stamps go through awg_copy_inherit, as in restore
+    # (issue #437): the snapshot is unpacked without ACLs, and under root's
+    # umask 077 cp -a would give them an empty mask, taking away access granted
+    # through an ACL.
+    local _rf _cf_bad=0
+    if [[ -d "$_rtd/clients" ]]; then
+        for _rf in "$_rtd/clients/"*; do
+            [[ -f "$_rf" ]] || continue
+            awg_copy_inherit "$_rf" "$AWG_DIR/${_rf##*/}" 2>/dev/null || _cf_bad=1
+        done
+        chmod 600 "$CONFIG_FILE" 2>/dev/null
+    fi
+    if (( _cf_bad )); then
         log_error "Rollback: client files were not returned to $AWG_DIR. They are in the snapshot $_snap (directory clients/)."
         _inc=1
     fi
@@ -827,7 +839,12 @@ _restore_do_rollback() {
     fi
     if [[ -d "$_rtd/expiry" ]]; then
         mkdir -p "$_edir"
-        if compgen -G "$_rtd/expiry/*" >/dev/null && ! cp -a "$_rtd/expiry"/* "$_edir/" 2>/dev/null; then
+        local _ef_bad=0
+        for _ef in "$_rtd/expiry"/*; do
+            [[ -f "$_ef" ]] || continue
+            awg_copy_inherit "$_ef" "$_edir/${_ef##*/}" "$AWG_DIR" 2>/dev/null || _ef_bad=1
+        done
+        if (( _ef_bad )); then
             log_error "Rollback: expiry stamps from the snapshot were not restored to $_edir - check client deadlines (manage list)."
             _inc=1
         fi
@@ -889,6 +906,15 @@ _restore_check_candidate() {
 restore_backup() {
     local bf="$1"
     local bd="$AWG_DIR/backups"
+
+    # 🔴 awg_copy_inherit appeared in the 6.4.1 library, and _check_common_compat
+    # compares MAJOR.MINOR only. On a half-updated server (a new manage next to
+    # an old library) restore would get as far as copying the clients and fail
+    # after the service is already stopped. Check before any change.
+    if ! declare -F awg_copy_inherit > /dev/null; then
+        log_error "awg_common.sh is older than manage_amneziawg.sh (no awg_copy_inherit): update both scripts, restore not started."
+        return 1
+    fi
 
     if [[ -z "$bf" ]]; then
         if ! is_interactive; then
@@ -1180,13 +1206,16 @@ restore_backup() {
         # copy (without compgen the bare glob "$td/clients/"* would stay literal
         # and crash cp -> rollback).
         if compgen -G "$td/clients/*" > /dev/null; then
-            if ! cp -a "$td/clients/"* "$AWG_DIR/"; then
-                log_error "Error copying clients — restore aborted (triggering rollback)."
-                return 1
-            fi
-            chmod 600 "$AWG_DIR"/*.conf 2>/dev/null
-            chmod 600 "$AWG_DIR"/*.png 2>/dev/null
-            chmod 600 "$AWG_DIR"/*.vpnuri 2>/dev/null
+            # Copied with awg_copy_inherit, not cp -a with chmod 600 after: this
+            # way the files get the default ACL of the directory, if any (issue #437).
+            local _rf
+            for _rf in "$td/clients/"*; do
+                [[ -f "$_rf" ]] || continue
+                if ! awg_copy_inherit "$_rf" "$AWG_DIR/${_rf##*/}"; then
+                    log_error "Error copying ${_rf##*/} from clients - restore aborted (triggering rollback)."
+                    return 1
+                fi
+            done
             chmod 600 "$CONFIG_FILE" 2>/dev/null
             log_debug "Client files restored to $AWG_DIR"
         else
@@ -1250,8 +1279,11 @@ restore_backup() {
         # are best-effort (|| true), so a copy failure after the prune would
         # silently leave expiry empty. The client artifacts themselves are
         # pruned above.
-        cp -a "$td/expiry/"* "${EXPIRY_DIR:-$AWG_DIR/expiry}/" 2>/dev/null || true
-        chmod 600 "${EXPIRY_DIR:-$AWG_DIR/expiry}"/* 2>/dev/null
+        local _ef
+        for _ef in "$td/expiry/"*; do
+            [[ -f "$_ef" ]] || continue
+            awg_copy_inherit "$_ef" "${EXPIRY_DIR:-$AWG_DIR/expiry}/${_ef##*/}" "$AWG_DIR" || true
+        done
     fi
     # An expiry stamp with no counterpart in the archive, for a client that IS
     # in the archive, is left over from the current state (a same-named client
@@ -4759,7 +4791,11 @@ client_expiry_cmd() {
             return 1
         fi
         # The temp file goes to AWG_DIR, not expiry/: the cron job walks expiry/*.
-        if ! mkdir -p "${efile%/*}" || ! tmp=$(awg_mktemp "$AWG_DIR") \
+        # awg_mktemp_client (6.4.1) keeps the directory ACL for the stamp (issue
+        # #437); with an older library that lacks it, the old awg_mktemp.
+        local _mk=awg_mktemp
+        declare -F awg_mktemp_client > /dev/null && _mk=awg_mktemp_client
+        if ! mkdir -p "${efile%/*}" || ! tmp=$("$_mk" "$AWG_DIR") \
             || ! printf '%s\n' "$new" > "$tmp" || ! mv -f "$tmp" "$efile"; then
             [[ -n "${tmp:-}" ]] && rm -f "$tmp"
             exec {lock_fd}>&-

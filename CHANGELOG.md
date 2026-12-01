@@ -12,6 +12,14 @@
 
 ## [Unreleased]
 
+## [6.4.1] - 2026-12-01
+
+**v6.4.1** - файлы клиентов сохраняют ACL каталога `/root/awg`: отдельный пользователь, например бот, читает их после `add`, `regen`, `modify`, `expiry` и `restore`.
+
+### Исправлено
+
+- Файлы клиентов больше не сбивают ACL на `/root/awg/` ([#437](https://github.com/bivlked/amneziawg-installer/issues/437), продолжение [#256](https://github.com/bivlked/amneziawg-installer/issues/256)). Если отдельному пользователю, например боту, выдан доступ через default ACL, он теперь читает `.conf`, `.png`, `.vpnuri` и `.vpnuri.png` клиента и метку срока в `expiry/` после `add`, `regen`, `modify`, `expiry` и `restore`, без ручного `setfacl` после каждой команды. Это касается и отката, если `restore` не удался. Раньше файлы создавались с режимом 0600 (`mktemp`) или копировались через `cp -a`, а после шёл `chmod 600`, и маска ACL обнулялась: запись пользователя оставалась, но не действовала. Теперь временный файл по-прежнему создаётся `mktemp` с режимом 600 и закрыт для остальных с первого мгновения, а если на каталоге есть ACL, маска ACL сразу возвращается, и `chmod 600` после записи больше нет. Без ACL файлы, как и раньше, `600`. С ACL классу остальных (other) они закрыты, даже если default ACL каталога пускает его на чтение. Повторный запуск установщика тоже больше не обнуляет ACL на `/root/awg/` и файлах клиентов, только снимает права остальных. Ключи остаются `600` в любом случае.
+
 ### Документация
 
 - **ADVANCED: роутеры GL.iNet понимают AmneziaWG 3.1 с прошивки 4.11.1.** В таблице клиентов и в вопросе про роутеры: по заметкам к прошивке это GL-MT6000 (Flint 2) и GL-MT3000 (Beryl AX), а Flint 2 на 4.11.1 подключился к серверу 3.1 этого установщика у пользователя ([D#434](https://github.com/bivlked/amneziawg-installer/discussions/434)). В сборках 4.11.x-op25 импорт пока теряет `HeaderProtectionKey`. В том же вопросе обновлены версии AWG Manager и amneziawg-mikrotik-c.
@@ -2450,7 +2458,8 @@ Hardening-фиксы надёжности и безопасности по ре�
 - Диагностический отчет (`--diagnostic`).
 - Полная деинсталляция (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...HEAD
+[6.4.1]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...v6.4.1
 [6.4.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.13...v6.4.0
 [6.3.13]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.12...v6.3.13
 [6.3.12]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.11...v6.3.12

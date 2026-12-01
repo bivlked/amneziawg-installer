@@ -12,6 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [6.4.1] - 2026-12-01
+
+**v6.4.1** - client files keep the ACL of `/root/awg`: a separate user, a bot for example, reads them after `add`, `regen`, `modify`, `expiry` and `restore`.
+
+### Fixed
+
+- Client files no longer reset an ACL on `/root/awg/` ([#437](https://github.com/bivlked/amneziawg-installer/issues/437), a follow-up to [#256](https://github.com/bivlked/amneziawg-installer/issues/256)). A separate user given access through a default ACL, a bot for example, now reads a client's `.conf`, `.png`, `.vpnuri` and `.vpnuri.png` and the expiry stamp in `expiry/` after `add`, `regen`, `modify`, `expiry` and `restore`, without a manual `setfacl` after every command. The same holds for the rollback when a `restore` fails. Before, the files were created with mode 0600 (`mktemp`) or copied with `cp -a`, and a `chmod 600` followed, so the ACL mask went to zero: the user's entry stayed but did not apply. Now the temporary file is still created by `mktemp` with mode 600 and closed to others from the first instant; when the directory has an ACL, the ACL mask is given back at once, and no `chmod 600` follows the write. Without an ACL the files are `600` as before. With one, the other class gets nothing even when the directory's default ACL lets it read. A re-run of the installer no longer zeroes an ACL on `/root/awg/` and the client files either, it only takes away the rights of others. Keys stay `600` in any case.
+
 ### Documentation
 
 - **ADVANCED: GL.iNet routers speak AmneziaWG 3.1 since firmware 4.11.1.** In the client table and the router question: per the firmware notes these are GL-MT6000 (Flint 2) and GL-MT3000 (Beryl AX), and a Flint 2 on 4.11.1 connected to a 3.1 server of this installer for a user ([D#434](https://github.com/bivlked/amneziawg-installer/discussions/434)). The 4.11.x-op25 builds still drop `HeaderProtectionKey` on import. The same question now has current versions of AWG Manager and amneziawg-mikrotik-c.
@@ -2450,7 +2458,8 @@ Major security and reliability update after several consecutive code audits. The
 - Diagnostic report (`--diagnostic`).
 - Full uninstall (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...HEAD
+[6.4.1]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...v6.4.1
 [6.4.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.13...v6.4.0
 [6.3.13]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.12...v6.3.13
 [6.3.12]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.11...v6.3.12

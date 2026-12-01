@@ -3,8 +3,8 @@
 # ==============================================================================
 # Общая библиотека функций для AmneziaWG 3.x и 2.0
 # Автор: @bivlked
-# Версия: 6.4.0
-# Дата: 2026-11-29
+# Версия: 6.4.1
+# Дата: 2026-12-01
 # Репозиторий: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 #
@@ -24,7 +24,7 @@ KEYS_DIR="${KEYS_DIR:-$AWG_DIR/keys}"
 # (обновили один файл, забыли второй) - иначе рассинхрон всплывает как
 # "command not found" в случайном месте. Бампается вместе с остальными версиями.
 # shellcheck disable=SC2034  # используется в manage-скрипте после source
-AWG_COMMON_VERSION="6.4.0"
+AWG_COMMON_VERSION="6.4.1"
 
 # --- Автоочистка временных файлов ---
 # ВАЖНО: trap НЕ устанавливается здесь, чтобы не перезаписать trap вызывающего скрипта.
@@ -74,6 +74,58 @@ awg_mktemp() {
     # в отличие от массива выше.
     [[ -n "${_AWG_TEMP_REGISTRY:-}" ]] && printf '%s\n' "$f" >> "$_AWG_TEMP_REGISTRY" 2>/dev/null
     echo "$f"
+}
+
+# awg_mktemp_client <каталог>: временный файл для файлов клиента (.conf, QR,
+# .vpnuri, метка срока). Как awg_mktemp: mktemp создаёт его атомарно (O_EXCL)
+# с режимом 0600, и классу остальных (other) он закрыт с первого мгновения.
+# С default ACL на каталоге режим 0600 обнуляет маску ACL, и права, выданные
+# через ACL (например, боту), не действуют (issue #437), поэтому здесь маска
+# возвращается такой, какой её дало бы наследование: маска default ACL
+# каталога, только r и w (x обычному файлу не нужен). Если getfacl нет или
+# маску прочитать не удалось, маска остаётся пустой, как в 6.4.0: лучше не
+# дать доступ, чем дать его в обход ACL каталога.
+# Без ACL (нет + в ls -l) файл остаётся 600. Только для файлов клиента: временные файлы серверного конфига и ключей
+# создаёт awg_mktemp, и там маска остаётся пустой, чтобы ключ во время записи
+# не прочитал никто, кроме root.
+awg_mktemp_client() {
+    local f m perm=""
+    f=$(awg_mktemp "$1") || return 1
+    if [[ "$(ls -ld -- "$f" 2>/dev/null)" =~ ^.{10}\+ ]]; then
+        m=$(getfacl -cdp -- "$1" 2>/dev/null | sed -n 's/^mask::\([r-][w-]\).*/\1/p')
+        if [[ -n "$m" ]]; then
+            [[ "${m:0:1}" == r ]] && perm+=r
+            [[ "${m:1:1}" == w ]] && perm+=w
+            if ! chmod "g=$perm" -- "$f"; then
+                rm -f -- "$f"
+                return 1
+            fi
+        fi
+    fi
+    echo "$f"
+}
+
+# awg_copy_inherit <источник> <цель> [каталог для tmp]: копия файла, права
+# которой задаются при создании (awg_mktemp_client, затем mv), а не берутся у
+# источника, как у cp -a. Так файл из архива получает default ACL каталога
+# (issue #437); без ACL это 600. Время изменения переносится с источника.
+# Каталог для tmp по умолчанию - каталог цели; для expiry/ передают AWG_DIR:
+# крон перебирает expiry/*, и tmp-файлу там не место. Он должен быть на той же
+# ФС, что и цель, иначе mv не атомарен.
+awg_copy_inherit() {
+    local src="$1" dst="$2" tdir="${3:-}" tmp
+    [[ -n "$tdir" ]] || tdir=$(dirname -- "$dst")
+    tmp=$(awg_mktemp_client "$tdir") || return 1
+    if ! cat -- "$src" > "$tmp"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    touch -r "$src" -- "$tmp" 2>/dev/null || true
+    if ! mv -f -- "$tmp" "$dst"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    return 0
 }
 
 # --- Заглушки для логирования (переопределяются вызывающим скриптом) ---
@@ -3837,7 +3889,7 @@ render_client_config() {
 
     # temp в каталоге клиентского конфига ($AWG_DIR) -> mv = атомарный rename.
     local tmpfile
-    tmpfile=$(awg_mktemp "$AWG_DIR") || { log_error "Ошибка mktemp"; return 1; }
+    tmpfile=$(awg_mktemp_client "$AWG_DIR") || { log_error "Ошибка mktemp"; return 1; }
 
     local address_line
     if [[ -n "$client_ipv6" ]]; then
@@ -3908,7 +3960,6 @@ EOF
         log_error "Ошибка записи конфига клиента '$name'"
         return 1
     fi
-    chmod 600 "$conf_file"
     log_debug "Конфиг для '$name' создан: $conf_file"
     return 0
 }
@@ -5125,13 +5176,12 @@ generate_qr() {
     # одной ФС) И регистрирует его в общем cleanup-реестре, поэтому SIGKILL
     # между qrencode и mv не оставит осиротевший tmp.
     local tmp_png
-    tmp_png=$(awg_mktemp "$AWG_DIR") || { log_error "Ошибка mktemp для QR '$name'"; return 1; }
+    tmp_png=$(awg_mktemp_client "$AWG_DIR") || { log_error "Ошибка mktemp для QR '$name'"; return 1; }
     if ! qrencode -t png -o "$tmp_png" < "$conf_file"; then
         log_error "Ошибка генерации QR-кода для '$name'"
         rm -f "$tmp_png"
         return 1
     fi
-    chmod 600 "$tmp_png" 2>/dev/null
     if ! mv -f "$tmp_png" "$png_file"; then
         log_error "Ошибка сохранения QR-кода для '$name'"
         rm -f "$tmp_png"
@@ -5377,9 +5427,8 @@ generate_vpn_uri() {
     # Пишем через tmp + atomic mv (как .conf/.png), чтобы обрыв записи не оставил
     # пустой/обрезанный .vpnuri поверх рабочего.
     local _uri_tmp
-    _uri_tmp=$(awg_mktemp "$AWG_DIR") || { log_error "Ошибка mktemp для vpn:// URI '$name'"; return 1; }
+    _uri_tmp=$(awg_mktemp_client "$AWG_DIR") || { log_error "Ошибка mktemp для vpn:// URI '$name'"; return 1; }
     printf '%s\n' "$vpn_uri" > "$_uri_tmp" || { rm -f "$_uri_tmp"; log_error "Ошибка записи vpn:// URI для '$name'"; return 1; }
-    chmod 600 "$_uri_tmp"
     if ! mv -f "$_uri_tmp" "$uri_file"; then
         rm -f "$_uri_tmp"
         log_error "Ошибка сохранения vpn:// URI для '$name'"
@@ -5412,7 +5461,7 @@ generate_qr_vpnuri() {
     fi
 
     # tmp через awg_mktemp (общий cleanup-реестр + atomic mv в той же ФС).
-    tmp_png=$(awg_mktemp "$AWG_DIR") || { log_error "Ошибка mktemp для QR vpn:// '$name'"; return 1; }
+    tmp_png=$(awg_mktemp_client "$AWG_DIR") || { log_error "Ошибка mktemp для QR vpn:// '$name'"; return 1; }
 
     # Флаги qrencode для длинных vpn:// URI с PSK (issue #72):
     #   -8    единый 8-битный byte-режим. Без него оптимизатор qrencode дробит
@@ -5430,12 +5479,6 @@ generate_qr_vpnuri() {
     #   -m 4  стандартная тихая зона из 4 модулей - тоже дефолт, фиксируем явно.
     if ! qrencode -8 -t png -l L -s 6 -m 4 -o "$tmp_png" < "$uri_file"; then
         log_error "Ошибка генерации QR vpn:// для '$name' (возможно, конфиг слишком велик для одного QR - импортируйте vpn:// из файла ${name}.vpnuri вручную)."
-        rm -f "$tmp_png"
-        return 1
-    fi
-
-    if ! chmod 600 "$tmp_png"; then
-        log_error "Не удалось выставить права 600 на $tmp_png"
         rm -f "$tmp_png"
         return 1
     fi
@@ -6810,11 +6853,19 @@ set_client_expiry() {
         log_error "Ошибка создания $EXPIRY_DIR"
         return 1
     }
-    echo "$expires_at" > "$EXPIRY_DIR/$name" || {
+    # Метка рождается с нужными правами (awg_mktemp_client + mv), без chmod после:
+    # chmod сбросил бы маску default ACL каталога (issue #437). Временный файл -
+    # в AWG_DIR, а не в expiry/: крон перебирает expiry/* (как в manage expiry).
+    local _exp_tmp
+    _exp_tmp=$(awg_mktemp_client "$AWG_DIR") || {
         log_error "Ошибка записи expiry для '$name'"
         return 1
     }
-    chmod 600 "$EXPIRY_DIR/$name"
+    if ! printf '%s\n' "$expires_at" > "$_exp_tmp" || ! mv -f "$_exp_tmp" "$EXPIRY_DIR/$name"; then
+        rm -f "$_exp_tmp"
+        log_error "Ошибка записи expiry для '$name'"
+        return 1
+    fi
     local expires_date
     expires_date=$(date -d "@$expires_at" '+%F %T' 2>/dev/null || echo "$expires_at")
     log "Срок действия '$name': $expires_date ($duration)"
