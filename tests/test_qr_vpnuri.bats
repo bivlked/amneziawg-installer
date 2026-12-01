@@ -145,11 +145,13 @@ SHIM
 }
 
 @test "manage remove cleans up .vpnuri.png (RU+EN scripts)" {
-    # Cleanup is now delegated to the shared _remove_client_files helper (which
-    # includes .vpnuri.png - asserted in test_codereview_artifacts.bats), so
-    # manage remove must call that helper rather than inline-rm the artifacts.
+    # Cleanup is delegated to the shared _remove_client_files helper (which
+    # includes .vpnuri.png - asserted in test_codereview_artifacts.bats). Since
+    # 6.5.0 manage remove reaches it through _expiry_cleanup_if_absent, under the
+    # config lock; the removal of .vpnuri.png is also run end to end in
+    # test_v650_rename.bats ("remove still deletes every file").
     local RU_MGMT="${BATS_TEST_DIRNAME}/../manage_amneziawg.sh"
     local EN_MGMT="${BATS_TEST_DIRNAME}/../manage_amneziawg_en.sh"
-    grep -qE '_remove_client_files "\$_rname"' "$RU_MGMT"
-    grep -qE '_remove_client_files "\$_rname"' "$EN_MGMT"
+    grep -qE '_expiry_cleanup_if_absent "\$_rname"' "$RU_MGMT"
+    grep -qE '_expiry_cleanup_if_absent "\$_rname"' "$EN_MGMT"
 }

@@ -36,9 +36,12 @@ load test_helper
         run grep -E '_remove_client_files "\$name"' "$BATS_TEST_DIRNAME/../$f"
         [ "$status" -eq 0 ] || { echo "$f expiry cleanup not using helper"; false; }
     done
+    # Since 6.5.0 manage remove reaches the helper through _expiry_cleanup_if_absent
+    # (the same locked path as the cron job); the file set itself is checked end
+    # to end in test_v650_rename.bats ("remove still deletes every file").
     for f in manage_amneziawg.sh manage_amneziawg_en.sh; do
-        run grep -E '_remove_client_files "\$_rname"' "$BATS_TEST_DIRNAME/../$f"
-        [ "$status" -eq 0 ] || { echo "$f manage remove not using helper"; false; }
+        run grep -E '_expiry_cleanup_if_absent "\$_rname"' "$BATS_TEST_DIRNAME/../$f"
+        [ "$status" -eq 0 ] || { echo "$f manage remove not using the locked cleanup"; false; }
     done
 }
 
