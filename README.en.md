@@ -529,6 +529,7 @@ Full list: `... help` or [ADVANCED.en.md#manage-commands-adv](ADVANCED.en.md#man
 | `remove`  | `<name> [name2 ...]`   | Remove client(s)               | No (auto) |
 | `list`    | `[-v] [--json]`        | List clients (`-v` for details, `--json` machine-readable with `client_ipv6` and `expires_at`)|    No     |
 | `expiry`  | `<name> [set\|extend <dur>\|clear]` | Client expiry: show, set, extend, clear (same keys) |       No      |
+| `rename`  | `<old> <new>`          | Rename a client (same keys and config) |       No      |
 | `show`    |                        | Run `awg show`                 |    No     |
 | `stats`   | `[--json]`             | Per-client traffic statistics  |    No     |
 | `qr`      | `<name> [--vpn]`       | The client's QR code right in the terminal (`--vpn` - the `vpn://` link QR) |    No     |

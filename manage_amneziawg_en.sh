@@ -2058,10 +2058,18 @@ check_server() {
     _ipopts_guard_report
 
     if [[ "${JSON_OUTPUT:-0}" -eq 1 ]]; then
-        local _c_clients _jok=false
+        local _c_clients _jok=false _c_ep _c_jep=null _c_jexit=null
         _c_clients=$(grep -c '^\[Peer\]' "$SERVER_CONF_FILE" 2>/dev/null) || _c_clients=0
         [[ "$ok" -eq 1 ]] && _jok=true
-        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\"}"
+        # Entry and exit addresses for a GUI (#439). The entry is only the saved
+        # AWG_ENDPOINT: without it the installer asks external services for the
+        # public IP (up to 5 s each), and check is polled regularly. A subshell
+        # with an empty value keeps an environment variable from passing for the
+        # saved one.
+        _c_ep=$(AWG_ENDPOINT=""; safe_load_config "$CONFIG_FILE" >/dev/null 2>&1; printf '%s' "${AWG_ENDPOINT:-}")
+        [[ -n "$_c_ep" ]] && _c_jep="\"$(json_escape "$_c_ep")\""
+        [[ -n "$_exit_ip" ]] && _c_jexit="\"$(json_escape "$_exit_ip")\""
+        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\",\"endpoint\":$_c_jep,\"exit_ip\":$_c_jexit}"
     fi
 
     if [[ "$ok" -eq 1 ]]; then
@@ -4839,6 +4847,166 @@ client_expiry_cmd() {
     return 0
 }
 
+# The AmneziaWG and WireGuard apps for Android take the tunnel name from the
+# .conf file name, and a tunnel name there is at most 15 characters: a file with
+# a longer name does not import. The server accepts such a name, so only warn.
+_warn_android_name_len() {
+    (( ${#1} > 15 )) || return 0
+    log_warn "Name '$1' is longer than 15 characters: the AmneziaWG app on Android does not import the file $1.conf (a tunnel name there is at most 15 characters). For Android pick a shorter name or rename the file before importing."
+}
+
+# Rename a client without new keys (D#247). The name lives only on the server:
+# the "#_Name" marker in awg0.conf and the client's file names. The client
+# config, both QR codes and the vpn:// link do not carry it (the link's
+# description is the server name), so the files move as they are, with their
+# modes and ACLs, and the interface is not touched: the marker is a comment,
+# and awg-quick strip drops it before syncconf.
+# Everything runs under one config lock. The marker in awg0.conf is written
+# last: if anything fails before it, the moved files go back and the client
+# stays whole under the old name.
+# rename_client <old> <new>
+rename_client() {
+    if (( $# != 2 )); then
+        _JSON_ERR="rename needs two names: rename <old> <new>"
+        log_error "Usage: rename <old name> <new name>."
+        return 1
+    fi
+    local old="$1" new="$2" lock_fd tmp="" src dst i j cnt rc=0 traps
+    local edir="${EXPIRY_DIR:-$AWG_DIR/expiry}"
+    local -a pre suf srcs=() dsts=() moved=() busy=() stuck=()
+    validate_client_name "$old" || { _JSON_ERR="invalid client name: $old"; return 1; }
+    validate_client_name "$new" || { _JSON_ERR="invalid client name: $new"; return 1; }
+    if [[ "$old" == "$new" ]]; then
+        _JSON_ERR="same name"
+        log_error "The new name is the same as the old one: '$old'."
+        return 1
+    fi
+    if ! exec {lock_fd}>"${AWG_DIR}/.awg_config.lock"; then
+        _JSON_ERR="cannot open config lock"
+        log_error "Could not open the config lock."
+        return 1
+    fi
+    if ! flock -x -w 30 "$lock_fd"; then
+        exec {lock_fd}>&-
+        _JSON_ERR="config lock timeout"
+        log_error "Could not get the config lock within 30 s. Nothing changed."
+        return 1
+    fi
+    if [[ ! -r "$SERVER_CONF_FILE" ]]; then
+        exec {lock_fd}>&-
+        _JSON_ERR="server config unreadable"
+        log_error "Server config $SERVER_CONF_FILE is not readable."
+        return 1
+    fi
+    cnt=$(grep -cxF "#_Name = ${old}" "$SERVER_CONF_FILE")
+    if [[ "$cnt" != 1 ]]; then
+        exec {lock_fd}>&-
+        if [[ "$cnt" == 0 ]]; then
+            _JSON_ERR="client not found"
+            log_error "Client '$old' not found."
+        else
+            _JSON_ERR="client marker is not unique"
+            log_error "The marker '#_Name = $old' occurs in $SERVER_CONF_FILE more than once, so the rename is ambiguous. Nothing changed."
+        fi
+        return 1
+    fi
+    if grep -qxF "#_Name = ${new}" "$SERVER_CONF_FILE"; then
+        exec {lock_fd}>&-
+        _JSON_ERR="client already exists: $new"
+        log_error "Client '$new' already exists."
+        return 1
+    fi
+
+    # Nine kinds of files: the config, two QR codes, the link, the keys, the
+    # expiry stamp and the .conf.bak-* copies a failed modify leaves behind.
+    pre=("$AWG_DIR/" "$AWG_DIR/" "$AWG_DIR/" "$AWG_DIR/" "$KEYS_DIR/" "$KEYS_DIR/" "$edir/")
+    suf=(.conf .png .vpnuri .vpnuri.png .private .public "")
+    for i in "${!pre[@]}"; do
+        src="${pre[i]}${old}${suf[i]}"
+        dst="${pre[i]}${new}${suf[i]}"
+        [[ -e "$dst" || -L "$dst" ]] && busy+=("$dst")
+        if [[ -e "$src" || -L "$src" ]]; then srcs+=("$src"); dsts+=("$dst"); fi
+    done
+    for src in "$AWG_DIR/${old}.conf.bak-"*; do
+        [[ -e "$src" || -L "$src" ]] || continue
+        dst="$AWG_DIR/${new}${src#"$AWG_DIR/${old}"}"
+        [[ -e "$dst" || -L "$dst" ]] && busy+=("$dst")
+        srcs+=("$src"); dsts+=("$dst")
+    done
+    # A file of the new name without a client is a leftover of an earlier client
+    # or someone else's file. Overwriting it silently is not allowed: it may hold
+    # another key or another expiry.
+    if (( ${#busy[@]} )); then
+        exec {lock_fd}>&-
+        _JSON_ERR="files of the new name already exist: ${busy[*]}"
+        log_error "There is no client '$new', but its files are already on disk: ${busy[*]}. Remove them or pick another name. Nothing changed."
+        return 1
+    fi
+
+    # A dropped SSH session or Ctrl+C in the middle of the move would leave the
+    # client half renamed: signals are ignored during the move, then restored.
+    traps=$(trap -p INT TERM HUP)
+    trap '' INT TERM HUP
+    for i in "${!srcs[@]}"; do
+        if mv -T -- "${srcs[i]}" "${dsts[i]}"; then
+            moved+=("$i")
+        else
+            rc=1
+            log_error "Could not move ${srcs[i]} to ${dsts[i]}."
+            break
+        fi
+    done
+    if (( rc == 0 )); then
+        # The new awg0.conf differs in one line; checked before mv so that an
+        # empty or cut result (ENOSPC) never replaces the working config.
+        if tmp=$(awg_mktemp "$(dirname "$SERVER_CONF_FILE")") \
+            && awk -v o="#_Name = ${old}" -v n="#_Name = ${new}" '$0 == o { print n; next } { print }' \
+                "$SERVER_CONF_FILE" > "$tmp" \
+            && grep -q '^\[Interface\]' "$tmp" \
+            && [[ "$(grep -cxF "#_Name = ${new}" "$tmp")" == 1 ]] \
+            && ! grep -qxF "#_Name = ${old}" "$tmp" \
+            && [[ "$(wc -l < "$tmp")" == "$(wc -l < "$SERVER_CONF_FILE")" ]] \
+            && mv -f -- "$tmp" "$SERVER_CONF_FILE"; then
+            chmod 600 "$SERVER_CONF_FILE"
+        else
+            rc=1
+            [[ -n "$tmp" ]] && rm -f "$tmp"
+            log_error "Could not write the new name to $SERVER_CONF_FILE."
+        fi
+    fi
+    if (( rc != 0 )); then
+        for (( j = ${#moved[@]} - 1; j >= 0; j-- )); do
+            i=${moved[j]}
+            mv -T -- "${dsts[i]}" "${srcs[i]}" || stuck+=("${dsts[i]}")
+        done
+    fi
+    trap - INT TERM HUP
+    eval "$traps"
+    exec {lock_fd}>&-
+    if (( rc != 0 )); then
+        if (( ${#stuck[@]} )); then
+            _JSON_ERR="rename failed, rollback incomplete: ${stuck[*]}"
+            log_error "The rename failed and not every file went back to the name '$old': ${stuck[*]}. In $SERVER_CONF_FILE the client is still '$old': move these files back by hand (mv)."
+        else
+            _JSON_ERR="rename failed, nothing changed"
+            log_error "The rename failed. The files are back, client '$old' is unchanged."
+        fi
+        return 1
+    fi
+
+    log "Client '$old' renamed to '$new' (files moved: ${#srcs[@]}). Keys, address and client config are the same, no need to apply the configuration."
+    _warn_android_name_len "$new"
+    local _jconf=null _jqr=null _juri=null _jexp=null _jv=""
+    [[ -f "$AWG_DIR/${new}.conf" ]] && _jconf="\"$(json_escape "$AWG_DIR/${new}.conf")\""
+    [[ -f "$AWG_DIR/${new}.png" ]] && _jqr="\"$(json_escape "$AWG_DIR/${new}.png")\""
+    [[ -f "$AWG_DIR/${new}.vpnuri" ]] && _juri="\"$(json_escape "$AWG_DIR/${new}.vpnuri")\""
+    # The same canonical stamp form as list, expiry and the cron job use.
+    [[ -f "$edir/$new" ]] && _jv=$(cat "$edir/$new" 2>/dev/null)
+    [[ "$_jv" =~ ^(0|[1-9][0-9]*)$ && ${#_jv} -le 15 ]] && _jexp="$_jv"
+    json_out "{\"command\":\"rename\",\"ok\":true,\"old\":\"$(json_escape "$old")\",\"new\":\"$(json_escape "$new")\",\"conf\":$_jconf,\"qr\":$_jqr,\"vpnuri\":$_juri,\"expires_at\":$_jexp}"
+    return 0
+}
+
 usage() {
     # C1: explicit help (rc=0) -> stdout + exit 0; usage error (rc!=0, default)
     # -> stderr + exit 1. Explicit-help callers pass 0, error callers omit the
@@ -4891,6 +5059,7 @@ usage() {
     echo "  exit-ip <IPv4|off>          The address client traffic leaves to the internet from (clients unchanged)"
     echo "  block-ru [on|off|update]    Block client access to Russian IPv4 addresses; no argument - show the state"
     echo "  modify <name> <p> <v> Modify a client parameter"
+    echo "  rename <old> <new>          Rename a client: keys, address and client config stay the same"
     echo "  expiry <name> [set|extend <dur>|clear]  Client expiry without new keys: show it, set it"
     echo "                        from now, extend it from the current expiry, clear it"
     echo "  backup                Create a backup"
@@ -5017,6 +5186,7 @@ case $COMMAND in
         _jr=()
         for _cname in "${ARGS[@]}"; do
             validate_client_name "$_cname" || { _cmd_rc=1; _jr+=("{\"name\":\"$(json_escape "$_cname")\",\"status\":\"invalid_name\"}"); continue; }
+            _warn_android_name_len "$_cname"
 
             if grep -qxF "#_Name = ${_cname}" "$SERVER_CONF_FILE"; then
                 # _cmd_rc=1 - parity with remove ("No clients to remove") and
@@ -5443,6 +5613,9 @@ case $COMMAND in
         ;;
     expiry)
         client_expiry_cmd "${ARGS[@]}" || _cmd_rc=1
+        ;;
+    rename)
+        rename_client "${ARGS[@]}" || _cmd_rc=1
         ;;
     restart)
         log "Restarting service..."
