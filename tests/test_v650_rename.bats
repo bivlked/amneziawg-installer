@@ -312,8 +312,9 @@ _read_failure() {
 
 _stray_target() {
     local f
+    # the last one has a suffix alice's backups do not have: a leftover of bob's own
     for f in bob.conf bob.png bob.vpnuri bob.vpnuri.png keys/bob.private keys/bob.public expiry/bob \
-             bob.conf.bak-2026-11-30_10-00-00; do
+             bob.conf.bak-2026-11-30_10-00-00 bob.conf.bak-2026-01-01_00-00-00; do
         setup_rename_env
         make_alice_full
         printf 'stray\n' > "$A/$f"

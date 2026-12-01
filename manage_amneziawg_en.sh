@@ -4945,8 +4945,12 @@ rename_client() {
     for src in "$AWG_DIR/${old}.conf.bak-"*; do
         [[ -e "$src" || -L "$src" ]] || continue
         dst="$AWG_DIR/${new}${src#"$AWG_DIR/${old}"}"
-        [[ -e "$dst" || -L "$dst" ]] && busy+=("$dst")
         srcs+=("$src"); dsts+=("$dst")
+    done
+    # Any .conf.bak-* copy of the new name belongs to someone else, even with a
+    # suffix the old client lacks: after the move it would sit next to its files.
+    for dst in "$AWG_DIR/${new}.conf.bak-"*; do
+        [[ -e "$dst" || -L "$dst" ]] && busy+=("$dst")
     done
     # A file of the new name without a client is a leftover of an earlier client
     # or someone else's file. Overwriting it silently is not allowed: it may hold
