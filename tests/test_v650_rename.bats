@@ -29,7 +29,15 @@ case "\$1" in
 esac
 STUB
     printf '#!/bin/bash\nexit 7\n' > "$MGMT_DIR/bin/curl"
-    printf '#!/bin/bash\n[[ -n "${STUB_FLOCK_FAIL:-}" ]] && exit 1\nexec %s "$@"\n' "$(command -v flock)" > "$MGMT_DIR/bin/flock"
+    # flock: the real one, or a timeout with STUB_FLOCK_FAIL; records which file
+    # each lock is taken on (rename must share .awg_config.lock with add/cron)
+    cat > "$MGMT_DIR/bin/flock" << STUB
+#!/bin/bash
+[[ -n "\${STUB_FLOCK_FAIL:-}" ]] && exit 1
+fd="\${*: -1}"
+[[ "\$fd" =~ ^[0-9]+\$ ]] && readlink "/proc/\$\$/fd/\$fd" >> "$MGMT_DIR/flock.paths"
+exec $(command -v flock) "\$@"
+STUB
     chmod +x "$MGMT_DIR/bin/"*
     export PATH="$MGMT_DIR/bin:$PATH"
     export EXPIRY_CRON="$MGMT_DIR/awg-expiry.cron"
@@ -142,8 +150,13 @@ _full_rename() {
     local before_conf before_stamp
     before_conf=$(sha256sum < "$A/alice.conf")
     before_stamp=$(cat "$E/alice")
-    manage "$1" rename alice bob --json
+    # AWG_SKIP_APPLY hides an apply from the awg stub, so record apply_config itself
+    LIB_APPEND='apply_config() { echo called >> "$AWG_DIR/../apply.calls"; return 0; }' \
+        manage "$1" rename alice bob --json
     [ "$status" -eq 0 ] || { echo "$1: rc $status: $stderr"; return 1; }
+    [ ! -e "$MGMT_DIR/apply.calls" ] || { echo "$1: rename applied the config"; return 1; }
+    [ -s "$MGMT_DIR/flock.paths" ] && [ "$(sort -u "$MGMT_DIR/flock.paths")" = "$A/.awg_config.lock" ] \
+        || { echo "$1: lock files: $(cat "$MGMT_DIR/flock.paths" 2>/dev/null)"; return 1; }
     local f
     for f in bob.conf bob.png bob.vpnuri bob.vpnuri.png bob.conf.bak-2026-11-30_10-00-00 keys/bob.private keys/bob.public expiry/bob; do
         [ -f "$A/$f" ] || { echo "$1: $f missing"; return 1; }
@@ -168,6 +181,7 @@ _full_rename() {
     [ "$(echo "$output" | jq -r .qr)" = "$A/bob.png" ] || { echo "$1: qr $output"; return 1; }
     [ "$(echo "$output" | jq -r .vpnuri)" = "$A/bob.vpnuri" ] || { echo "$1: vpnuri $output"; return 1; }
     [ "$(echo "$output" | jq -r .expires_at)" = "$before_stamp" ] || { echo "$1: expires_at $output"; return 1; }
+    [ "$(echo "$output" | jq -c .expires_at_error)" = null ] || { echo "$1: expires_at_error $output"; return 1; }
     # the renamed client is a whole client: list sees it, regen finds its keys
     manage "$1" list --json
     [ "$(echo "$output" | jq -r '[.[].name] | sort | join(",")')" = "bob,carol" ] || { echo "$1: list $output"; return 1; }
@@ -186,7 +200,7 @@ _minimal_rename() {
     manage "$1" rename alice bob --json
     [ "$status" -eq 0 ] || { echo "$1: rc $status: $stderr"; return 1; }
     [ -f "$A/bob.conf" ] && [ -f "$K/bob.private" ] && [ -f "$K/bob.public" ] || { echo "$1: files"; return 1; }
-    [ "$(echo "$output" | jq -r '.qr, .vpnuri, .expires_at' | tr '\n' ' ')" = "null null null " ] \
+    [ "$(echo "$output" | jq -c '[.qr, .vpnuri, .expires_at, .expires_at_error]')" = "[null,null,null,null]" ] \
         || { echo "$1: json $output"; return 1; }
     [ ! -e "$EXPIRY_CRON" ] || { echo "$1: cron appeared"; return 1; }
 }
@@ -204,6 +218,52 @@ _plain_output() {
     each_manage _plain_output
 }
 
+_plain_refusal() {
+    make_alice_full
+    manage "$1" rename alice carol
+    [ "$status" -eq 1 ] || { echo "$1: rc $status"; return 1; }
+    [[ "$stderr" == *ERROR*carol* ]] || { echo "$1: no error naming carol: $stderr"; return 1; }
+    [[ "$output" != *'"command"'* ]] || { echo "$1: JSON without --json: $output"; return 1; }
+}
+@test "rename without --json refuses with rc 1 and an error line, no JSON (RU+EN)" {
+    each_manage _plain_refusal
+}
+
+# awk adds the final newline a hand-edited awg0.conf may lack; that must not fail the rename
+_no_final_newline() {
+    make_alice_full
+    printf '%s' "$(cat "$A/awg0.conf")" > "$A/awg0.conf.tmp" && mv "$A/awg0.conf.tmp" "$A/awg0.conf"
+    [ "$(tail -c 1 "$A/awg0.conf" | od -An -c | tr -d ' ')" != '\n' ] || { echo "setup: newline still there"; return 1; }
+    manage "$1" rename alice bob --json
+    [ "$status" -eq 0 ] || { echo "$1: rc $status: $stderr"; return 1; }
+    grep -qxF '#_Name = bob' "$A/awg0.conf" || { echo "$1: marker"; return 1; }
+}
+@test "rename works on an awg0.conf without a final newline (RU+EN)" {
+    require_jq; each_manage _no_final_newline
+}
+
+# A stamp that moved but cannot be read is expires_at_error, as in list, not "permanent".
+_bad_stamp() {
+    local kind
+    for kind in garbage dir; do
+        setup_rename_env
+        make_alice_full
+        rm -f "$E/alice"
+        if [ "$kind" = garbage ]; then printf 'soon\n' > "$E/alice"; else mkdir "$E/alice"; fi
+        manage "$1" rename alice bob --json
+        [ "$status" -eq 0 ] || { echo "$1 $kind: rc $status: $stderr"; return 1; }
+        [ -e "$E/bob" ] && [ ! -e "$E/alice" ] || { echo "$1 $kind: stamp not moved"; return 1; }
+        [ "$(echo "$output" | jq -c '[.expires_at, .expires_at_error]')" = '[null,"unreadable"]' ] \
+            || { echo "$1 $kind: json $output"; return 1; }
+        [[ "$stderr" == *WARN*bob* ]] || { echo "$1 $kind: no warning: $stderr"; return 1; }
+        rm -rf "$MGMT_DIR"
+    done
+    setup_rename_env
+}
+@test "rename: an unreadable expiry stamp moves and is reported as expires_at_error (RU+EN)" {
+    require_jq; each_manage _bad_stamp
+}
+
 # ---------- refusals: nothing changes ----------
 
 _refuse() {
@@ -213,7 +273,7 @@ _refuse() {
     manage "$s" rename "$@" --json
     [ "$status" -eq 1 ] || { echo "$s rename $*: rc $status"; return 1; }
     [ "$(state)" = "$before" ] || { echo "$s rename $*: state changed"; return 1; }
-    [ "$(echo "$output" | jq -r '.command, .ok' | tr '\n' ' ')" = "rename false " ] || { echo "$s rename $*: json $output"; return 1; }
+    [ "$(echo "$output" | jq -r '.command, .ok, .rc' | tr '\n' ' ')" = "rename false 1 " ] || { echo "$s rename $*: json $output"; return 1; }
     if [[ "$want" != - ]]; then
         [[ "$(echo "$output" | jq -r .error)" == *"$want"* ]] || { echo "$s rename $*: error $(echo "$output" | jq -r .error)"; return 1; }
     fi
@@ -230,6 +290,21 @@ _refusals() {
     _refuse "$1" "two names" alice || return 1
     _refuse "$1" "two names" alice bob extra || return 1
     _refuse "$1" "two names" || return 1
+    # the same old marker twice: ambiguous, not a double rename
+    printf '\n[Peer]\n#_Name = alice\nPublicKey = PK_alice2\nAllowedIPs = 10.9.9.4/32\n' >> "$A/awg0.conf"
+    _refuse "$1" "client marker is not unique" alice bob || return 1
+}
+
+# grep exit code 2 (read failure) is not "not found" and not "already exists"
+_read_failure() {
+    make_alice_full
+    LIB_APPEND='grep() { if [[ "$*" == *"#_Name = alice"* ]]; then return 2; fi; command grep "$@"; }' \
+        _refuse "$1" "server config read failed" alice bob || return 1
+    LIB_APPEND='grep() { if [[ "$*" == *"#_Name = bob"* ]]; then return 2; fi; command grep "$@"; }' \
+        _refuse "$1" "server config read failed" alice bob
+}
+@test "rename: a read failure of awg0.conf is reported as such, nothing changes (RU+EN)" {
+    require_jq; each_manage _read_failure
 }
 @test "rename refuses an existing target, a missing source, the same name, bad names and a wrong argument count, nothing changes (RU+EN)" {
     require_jq; each_manage _refusals
@@ -237,7 +312,8 @@ _refusals() {
 
 _stray_target() {
     local f
-    for f in bob.conf bob.png bob.vpnuri bob.vpnuri.png keys/bob.private keys/bob.public expiry/bob; do
+    for f in bob.conf bob.png bob.vpnuri bob.vpnuri.png keys/bob.private keys/bob.public expiry/bob \
+             bob.conf.bak-2026-11-30_10-00-00; do
         setup_rename_env
         make_alice_full
         printf 'stray\n' > "$A/$f"
@@ -253,7 +329,7 @@ _stray_target() {
 
 _lock_busy() {
     make_alice_full
-    STUB_FLOCK_FAIL=1 _refuse "$1" "lock" alice bob
+    STUB_FLOCK_FAIL=1 _refuse "$1" "config lock timeout" alice bob
 }
 @test "rename: the config lock is busy, nothing changes (RU+EN)" {
     require_jq; each_manage _lock_busy
@@ -269,7 +345,7 @@ _rollback_marker() {
         manage "$1" rename alice bob --json
     [ "$status" -eq 1 ] || { echo "$1: rc $status"; return 1; }
     [ "$(state)" = "$before" ] || { echo "$1: not rolled back"; ls -R "$A"; return 1; }
-    [ "$(echo "$output" | jq -r .ok)" = false ] || { echo "$1: json $output"; return 1; }
+    [ "$(echo "$output" | jq -r '.ok, .error' | tr '\n' '|')" = "false|rename failed, nothing changed|" ] || { echo "$1: json $output"; return 1; }
 }
 @test "rename: a failed write of awg0.conf moves every file back (RU+EN)" {
     require_jq; each_manage _rollback_marker
@@ -283,9 +359,43 @@ _rollback_move() {
         manage "$1" rename alice bob --json
     [ "$status" -eq 1 ] || { echo "$1: rc $status"; return 1; }
     [ "$(state)" = "$before" ] || { echo "$1: not rolled back"; ls -R "$A"; return 1; }
+    [ "$(echo "$output" | jq -r .error)" = "rename failed, nothing changed" ] || { echo "$1: json $output"; return 1; }
 }
 @test "rename: a failed file move half way moves the earlier files back (RU+EN)" {
     require_jq; each_manage _rollback_move
+}
+
+# The marker write fails and one file cannot go back: the error names it, the
+# other files return, awg0.conf keeps the old name.
+_rollback_incomplete() {
+    make_alice_full
+    local conf_before; conf_before=$(sha256sum < "$A/awg0.conf")
+    LIB_APPEND='mv() { case "${*: -1}" in */awg0.conf|*/alice.png) return 1 ;; esac; command mv "$@"; }' \
+        manage "$1" rename alice bob --json
+    [ "$status" -eq 1 ] || { echo "$1: rc $status"; return 1; }
+    [ "$(echo "$output" | jq -r .error)" = "rename failed, rollback incomplete: $A/bob.png" ] || { echo "$1: json $output"; return 1; }
+    [ -f "$A/bob.png" ] && [ ! -e "$A/alice.png" ] || { echo "$1: stuck file"; return 1; }
+    [ -f "$A/alice.conf" ] && [ -f "$K/alice.private" ] && [ -f "$E/alice" ] && [ ! -e "$A/bob.conf" ] || { echo "$1: others not back"; ls -R "$A"; return 1; }
+    [ "$(sha256sum < "$A/awg0.conf")" = "$conf_before" ] || { echo "$1: awg0.conf changed"; return 1; }
+    [[ "$stderr" == *"$A/bob.png"* ]] || { echo "$1: stderr does not name the file: $stderr"; return 1; }
+}
+@test "rename: a file that cannot go back is named in the error, the rest return (RU+EN)" {
+    require_jq; each_manage _rollback_incomplete
+}
+
+# SIGTERM (a dropped SSH session sends HUP, systemd TERM) in the middle of the
+# move must not leave the client half renamed: signals wait until it is done.
+_signal_mid_move() {
+    make_alice_full
+    LIB_APPEND='mv() { if [[ ! -e "$AWG_DIR/../killed" ]]; then : > "$AWG_DIR/../killed"; kill -TERM $$; kill -HUP $$; fi; command mv "$@"; }' \
+        manage "$1" rename alice bob --json
+    [ -e "$MGMT_DIR/killed" ] || { echo "$1: hook did not run"; return 1; }
+    [ "$status" -eq 0 ] || { echo "$1: rc $status: $stderr"; ls -R "$A"; return 1; }
+    [ -f "$A/bob.conf" ] && [ -f "$E/bob" ] && [ ! -e "$A/alice.conf" ] || { echo "$1: half renamed"; ls -R "$A"; return 1; }
+    grep -qxF '#_Name = bob' "$A/awg0.conf" || { echo "$1: marker"; return 1; }
+}
+@test "rename: TERM and HUP during the move do not leave a half renamed client (RU+EN)" {
+    require_jq; each_manage _signal_mid_move
 }
 
 # ---------- name length on Android ----------
@@ -294,7 +404,7 @@ _long_name_warns() {
     make_alice_full
     manage "$1" rename alice abcdefghijklmnop --json
     [ "$status" -eq 0 ] || { echo "$1: rc $status: $stderr"; return 1; }
-    [[ "$stderr" == *Android* && "$stderr" == *15* ]] || { echo "$1: no warning: $stderr"; return 1; }
+    [[ "$stderr" == *"WARN"*"'abcdefghijklmnop'"*Android* ]] || { echo "$1: no warning: $stderr"; return 1; }
     manage "$1" rename abcdefghijklmnop abcdefghijklmno --json
     [ "$status" -eq 0 ] || { echo "$1: rc $status: $stderr"; return 1; }
     [[ "$stderr" != *Android* ]] || { echo "$1: warning for 15 chars: $stderr"; return 1; }
@@ -308,6 +418,7 @@ _add_long_name_warns() {
     [ "$status" -eq 0 ] || { echo "$1: rc $status: $stderr"; return 1; }
     [[ "$stderr" == *Android* ]] || { echo "$1: no warning: $stderr"; return 1; }
     manage "$1" add short --json
+    [ "$status" -eq 0 ] || { echo "$1: add short rc $status: $stderr"; return 1; }
     [[ "$stderr" != *Android* ]] || { echo "$1: warning for a short name: $stderr"; return 1; }
 }
 @test "add of a name longer than 15 characters warns about Android, a short name does not (RU+EN)" {
