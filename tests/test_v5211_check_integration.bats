@@ -124,6 +124,7 @@ _run_check() {
         '"$(awk '/^_port_is_random\(\) \{/,/^\}/' "$src")"'
         '"$(awk '/^_port_shown\(\) \{/,/^\}/' "$src")"'
         '"$(awk '/^_server_port_drift_text\(\) \{/,/^\}/' "$src")"'
+        '"$(awk '/^_exit_ip_current\(\) \{/,/^\}/' "$src")"'
         '"$(awk '/^check_server\(\) \{/,/^\}/' "$src")"'
         check_server
     '
@@ -200,6 +201,7 @@ _run_check() {
             '"$(awk '/^_port_is_random\(\) \{/,/^\}/' "$BATS_TEST_DIRNAME/../manage_amneziawg.sh")"'
             '"$(awk '/^_port_shown\(\) \{/,/^\}/' "$BATS_TEST_DIRNAME/../manage_amneziawg.sh")"'
             '"$(awk '/^_server_port_drift_text\(\) \{/,/^\}/' "$BATS_TEST_DIRNAME/../manage_amneziawg.sh")"'
+            '"$(awk '/^_exit_ip_current\(\) \{/,/^\}/' "$BATS_TEST_DIRNAME/../manage_amneziawg.sh")"'
             '"$(awk '/^check_server\(\) \{/,/^\}/' "$BATS_TEST_DIRNAME/../manage_amneziawg.sh")"'
             check_server
         '

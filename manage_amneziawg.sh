@@ -8,14 +8,14 @@ fi
 # ==============================================================================
 # Скрипт для управления пользователями (пирами) AmneziaWG 3.x и 2.0
 # Автор: @bivlked
-# Версия: 6.4.1
+# Версия: 6.5.0
 # Дата: 2026-12-01
 # Репозиторий: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
 # --- Безопасный режим и Константы ---
 # shellcheck disable=SC2034
-SCRIPT_VERSION="6.4.1"
+SCRIPT_VERSION="6.5.0"
 set -o pipefail
 # awg show раскрашивает подписи, если в окружении WG_COLOR_MODE=always, даже при
 # выводе в канал. Тогда фильтр секретов не узнаёт «header protection key» и
@@ -1863,7 +1863,7 @@ check_server() {
     # Адрес выхода (I#384): правило SNAT в PostUp есть, а адреса на интерфейсе нет -
     # трафик клиентов наружу не идёт, хотя сервис active и рукопожатия проходят.
     local _exit_ip
-    _exit_ip=$(grep -E '^PostUp[[:space:]]*=' "$SERVER_CONF_FILE" 2>/dev/null | tr -d '\r' | grep -oE 'SNAT --to-source [0-9.]+' | head -1 | awk '{print $3}')
+    _exit_ip=$(_exit_ip_current)
     if [[ -n "$_exit_ip" ]]; then
         log "Адрес выхода:"
         if _exit_ifaddrs | grep -qxF -- "$_exit_ip"; then
@@ -2019,10 +2019,17 @@ check_server() {
     _ipopts_guard_report
 
     if [[ "${JSON_OUTPUT:-0}" -eq 1 ]]; then
-        local _c_clients _jok=false
+        local _c_clients _jok=false _c_ep _c_jep=null _c_jexit=null
         _c_clients=$(grep -c '^\[Peer\]' "$SERVER_CONF_FILE" 2>/dev/null) || _c_clients=0
         [[ "$ok" -eq 1 ]] && _jok=true
-        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\"}"
+        # Адреса входа и выхода для GUI (#439). Вход - только сохранённый
+        # AWG_ENDPOINT: без него add и regen спрашивают публичный IP у внешних
+        # сервисов (до 5 с на каждый), а check опрашивают регулярно. Подоболочка
+        # с пустым значением - чтобы переменная окружения не сошла за сохранённую.
+        _c_ep=$(AWG_ENDPOINT=""; safe_load_config "$CONFIG_FILE" >/dev/null 2>&1; printf '%s' "${AWG_ENDPOINT:-}")
+        [[ -n "$_c_ep" ]] && _c_jep="\"$(json_escape "$_c_ep")\""
+        [[ -n "$_exit_ip" ]] && _c_jexit="\"$(json_escape "$_exit_ip")\""
+        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\",\"endpoint\":$_c_jep,\"exit_ip\":$_c_jexit}"
     fi
 
     if [[ "$ok" -eq 1 ]]; then
@@ -3769,6 +3776,16 @@ _exit_ifaddrs() {
     ip -4 -o addr show 2>/dev/null | awk '$2 !~ /^(awg|wg|lo)/ {for(i=1;i<NF;i++) if($i=="inet"){split($(i+1),a,"/"); print a[1]}}'
 }
 _exit_rule() { printf 'iptables -t nat -%s POSTROUTING -s %s -o %s -j SNAT --to-source %s' "$1" "$2" "$3" "$4"; }
+# Адрес выхода из правила manage exit-ip: SNAT для своей подсети и своего
+# интерфейса, тем же сопоставлением, что в change_exit_ip. Чужие правила SNAT
+# в PostUp не в счёт, даже если стоят раньше. Нет правила - пустая строка.
+_exit_ip_current() {
+    local nic subnet
+    nic=$(grep -E '^PostUp[[:space:]]*=' "$SERVER_CONF_FILE" 2>/dev/null | tr -d '\r' | grep -oE 'iptables -t nat -A POSTROUTING -o [A-Za-z0-9._-]+ -j MASQUERADE' | head -1 | awk '{print $7}')
+    subnet=$(awk -F= '/^[[:space:]]*Address[[:space:]]*=/{gsub(/[[:space:]\r]/,"",$2); split($2,a,","); print a[1]; exit}' "$SERVER_CONF_FILE" 2>/dev/null)
+    [[ -n "$nic" && "$subnet" =~ ^[0-9.]+/[0-9]+$ ]] || return 0
+    grep -E '^PostUp[[:space:]]*=' "$SERVER_CONF_FILE" 2>/dev/null | tr -d '\r' | grep -oE -- "-s ${subnet//./[.]} -o ${nic//./[.]} -j SNAT --to-source [0-9.]+" | head -1 | awk '{print $NF}'
+}
 _exit_prefix_mask() {
     local p="$1" m=0 i
     for (( i = 0; i < 32; i++ )); do (( i < p )) && m=$(( m | (1 << (31 - i)) )); done
@@ -4776,6 +4793,192 @@ client_expiry_cmd() {
     return 0
 }
 
+# Приложения AmneziaWG и WireGuard для Android берут имя туннеля из имени
+# файла .conf, а имя туннеля там не длиннее 15 символов: файл с длинным именем
+# не импортируется. Сервер такое имя принимает, поэтому только предупреждаем.
+_warn_android_name_len() {
+    (( ${#1} > 15 )) || return 0
+    log_warn "Имя '$1' длиннее 15 символов: приложение AmneziaWG на Android не импортирует файл $1.conf (имя туннеля там до 15 символов). Для Android выберите имя короче или переименуйте файл перед импортом."
+}
+
+# Переименование клиента без новых ключей (D#247). Имя живёт только на сервере:
+# метка "#_Name" в awg0.conf и имена файлов клиента. В конфиге клиента, в обоих
+# QR и в ссылке vpn:// его нет (description ссылки - имя сервера), поэтому файлы
+# переезжают как есть, с прежними правами и ACL, а интерфейс не трогается:
+# метка - комментарий, его срезает awg-quick strip перед syncconf.
+# Всё делается под одной блокировкой конфига. Метка в awg0.conf пишется
+# последней: если до неё что-то не удалось, перенесённые файлы возвращаются,
+# и клиент остаётся под старым именем целиком; файл, который вернуть не
+# удалось, команда называет в ошибке.
+# rename_client <старое> <новое>
+rename_client() {
+    if (( $# != 2 )); then
+        _JSON_ERR="rename needs two names: rename <old> <new>"
+        log_error "Использование: rename <старое имя> <новое имя>."
+        return 1
+    fi
+    local old="$1" new="$2" lock_fd tmp="" src dst i j cnt grc rc=0 traps
+    local edir="${EXPIRY_DIR:-$AWG_DIR/expiry}"
+    local -a pre suf srcs=() dsts=() moved=() busy=() stuck=()
+    validate_client_name "$old" || { _JSON_ERR="invalid client name: $old"; return 1; }
+    validate_client_name "$new" || { _JSON_ERR="invalid client name: $new"; return 1; }
+    if [[ "$old" == "$new" ]]; then
+        _JSON_ERR="same name"
+        log_error "Новое имя совпадает со старым: '$old'."
+        return 1
+    fi
+    if ! exec {lock_fd}>"${AWG_DIR}/.awg_config.lock"; then
+        _JSON_ERR="cannot open config lock"
+        log_error "Не удалось открыть блокировку конфига."
+        return 1
+    fi
+    if ! flock -x -w 30 "$lock_fd"; then
+        exec {lock_fd}>&-
+        _JSON_ERR="config lock timeout"
+        log_error "Не удалось получить блокировку конфига за 30 с. Ничего не изменено."
+        return 1
+    fi
+    if [[ ! -r "$SERVER_CONF_FILE" ]]; then
+        exec {lock_fd}>&-
+        _JSON_ERR="server config unreadable"
+        log_error "Серверный конфиг $SERVER_CONF_FILE не читается."
+        return 1
+    fi
+    # Код 2 у grep - отказ чтения: это не «не найден» и не «метка не одна».
+    cnt=$(grep -cxF "#_Name = ${old}" "$SERVER_CONF_FILE"); grc=$?
+    if (( grc > 1 )); then
+        exec {lock_fd}>&-
+        _JSON_ERR="server config read failed"
+        log_error "Серверный конфиг $SERVER_CONF_FILE не прочитан. Ничего не изменено."
+        return 1
+    fi
+    if [[ "$cnt" != 1 ]]; then
+        exec {lock_fd}>&-
+        if [[ "$cnt" == 0 ]]; then
+            _JSON_ERR="client not found"
+            log_error "Клиент '$old' не найден."
+        else
+            _JSON_ERR="client marker is not unique"
+            log_error "Метка '#_Name = $old' встречается в $SERVER_CONF_FILE не один раз - переименовывать нечего однозначно. Ничего не изменено."
+        fi
+        return 1
+    fi
+    grep -qxF "#_Name = ${new}" "$SERVER_CONF_FILE"; grc=$?
+    if (( grc == 0 )); then
+        exec {lock_fd}>&-
+        _JSON_ERR="client already exists: $new"
+        log_error "Клиент '$new' уже существует."
+        return 1
+    elif (( grc > 1 )); then
+        exec {lock_fd}>&-
+        _JSON_ERR="server config read failed"
+        log_error "Серверный конфиг $SERVER_CONF_FILE не прочитан. Ничего не изменено."
+        return 1
+    fi
+
+    # Восемь видов файлов: конфиг, два QR, ссылка, два ключа, метка срока и
+    # копии .conf.bak-*, которые modify оставляет, когда не смог вернуть конфиг.
+    pre=("$AWG_DIR/" "$AWG_DIR/" "$AWG_DIR/" "$AWG_DIR/" "$KEYS_DIR/" "$KEYS_DIR/" "$edir/")
+    suf=(.conf .png .vpnuri .vpnuri.png .private .public "")
+    for i in "${!pre[@]}"; do
+        src="${pre[i]}${old}${suf[i]}"
+        dst="${pre[i]}${new}${suf[i]}"
+        [[ -e "$dst" || -L "$dst" ]] && busy+=("$dst")
+        if [[ -e "$src" || -L "$src" ]]; then srcs+=("$src"); dsts+=("$dst"); fi
+    done
+    for src in "$AWG_DIR/${old}.conf.bak-"*; do
+        [[ -e "$src" || -L "$src" ]] || continue
+        dst="$AWG_DIR/${new}${src#"$AWG_DIR/${old}"}"
+        srcs+=("$src"); dsts+=("$dst")
+    done
+    # Любая копия .conf.bak-* нового имени - чужая, даже с суффиксом, которого
+    # у старого клиента нет: после переноса она легла бы рядом с его файлами.
+    for dst in "$AWG_DIR/${new}.conf.bak-"*; do
+        [[ -e "$dst" || -L "$dst" ]] && busy+=("$dst")
+    done
+    # Файл нового имени без клиента - остаток прежнего клиента или чужой файл.
+    # Перезаписывать его молча нельзя: в нём может быть чужой ключ или срок.
+    if (( ${#busy[@]} )); then
+        exec {lock_fd}>&-
+        _JSON_ERR="files of the new name already exist: ${busy[*]}"
+        log_error "Клиента '$new' нет, но его файлы уже лежат на диске: ${busy[*]}. Уберите их или выберите другое имя. Ничего не изменено."
+        return 1
+    fi
+
+    # Обрыв SSH или Ctrl+C посреди переноса оставил бы клиента наполовину под
+    # новым именем: на время переноса сигналы игнорируются, после - прежние.
+    traps=$(trap -p INT TERM HUP)
+    trap '' INT TERM HUP
+    for i in "${!srcs[@]}"; do
+        if mv -T -- "${srcs[i]}" "${dsts[i]}"; then
+            moved+=("$i")
+        else
+            rc=1
+            log_error "Не удалось перенести ${srcs[i]} в ${dsts[i]}."
+            break
+        fi
+    done
+    if (( rc == 0 )); then
+        # Новый awg0.conf отличается одной строкой; проверка до mv: пустой или
+        # обрезанный результат (ENOSPC) не должен заменить рабочий конфиг.
+        # Строки считает awk: он дописывает перевод строки, которого могло не
+        # быть в конце файла, а wc -l такую последнюю строку не считает.
+        if tmp=$(awg_mktemp "$(dirname "$SERVER_CONF_FILE")") \
+            && awk -v o="#_Name = ${old}" -v n="#_Name = ${new}" '$0 == o { print n; next } { print }' \
+                "$SERVER_CONF_FILE" > "$tmp" \
+            && grep -q '^\[Interface\]' "$tmp" \
+            && [[ "$(grep -cxF "#_Name = ${new}" "$tmp")" == 1 ]] \
+            && ! grep -qxF "#_Name = ${old}" "$tmp" \
+            && [[ "$(awk 'END { print NR }' "$tmp")" == "$(awk 'END { print NR }' "$SERVER_CONF_FILE")" ]] \
+            && mv -f -- "$tmp" "$SERVER_CONF_FILE"; then
+            chmod 600 "$SERVER_CONF_FILE"
+        else
+            rc=1
+            [[ -n "$tmp" ]] && rm -f "$tmp"
+            log_error "Не удалось записать новое имя в $SERVER_CONF_FILE."
+        fi
+    fi
+    if (( rc != 0 )); then
+        for (( j = ${#moved[@]} - 1; j >= 0; j-- )); do
+            i=${moved[j]}
+            mv -T -- "${dsts[i]}" "${srcs[i]}" || stuck+=("${dsts[i]}")
+        done
+    fi
+    trap - INT TERM HUP
+    eval "$traps"
+    exec {lock_fd}>&-
+    if (( rc != 0 )); then
+        if (( ${#stuck[@]} )); then
+            _JSON_ERR="rename failed, rollback incomplete: ${stuck[*]}"
+            log_error "Переименование не удалось, и не все файлы вернулись под имя '$old': ${stuck[*]}. В $SERVER_CONF_FILE клиент по-прежнему '$old': верните эти файлы вручную (mv)."
+        else
+            _JSON_ERR="rename failed, nothing changed"
+            log_error "Переименование не удалось. Файлы возвращены, клиент '$old' не изменился."
+        fi
+        return 1
+    fi
+
+    log "Клиент '$old' переименован в '$new' (файлов перенесено: ${#srcs[@]}). Ключи, адрес и конфиг клиента прежние, применять конфигурацию не нужно."
+    _warn_android_name_len "$new"
+    local _jconf=null _jqr=null _juri=null _jexp=null _jexperr=null _jv=""
+    [[ -f "$AWG_DIR/${new}.conf" ]] && _jconf="\"$(json_escape "$AWG_DIR/${new}.conf")\""
+    [[ -f "$AWG_DIR/${new}.png" ]] && _jqr="\"$(json_escape "$AWG_DIR/${new}.png")\""
+    [[ -f "$AWG_DIR/${new}.vpnuri" ]] && _juri="\"$(json_escape "$AWG_DIR/${new}.vpnuri")\""
+    # Та же каноническая форма метки, что у list, expiry и крона. Метка есть, но
+    # не читается - это expires_at_error, как у list, а не «бессрочный».
+    if [[ -e "$edir/$new" || -L "$edir/$new" ]]; then
+        if [[ -f "$edir/$new" ]] && _jv=$(cat "$edir/$new" 2>/dev/null) \
+            && [[ "$_jv" =~ ^(0|[1-9][0-9]*)$ && ${#_jv} -le 15 ]]; then
+            _jexp="$_jv"
+        else
+            _jexperr='"unreadable"'
+            log_warn "Метка срока клиента '$new' перенесена, но не читается. Задайте срок заново через expiry $new set <срок> или снимите через expiry $new clear."
+        fi
+    fi
+    json_out "{\"command\":\"rename\",\"ok\":true,\"old\":\"$(json_escape "$old")\",\"new\":\"$(json_escape "$new")\",\"conf\":$_jconf,\"qr\":$_jqr,\"vpnuri\":$_juri,\"expires_at\":$_jexp,\"expires_at_error\":$_jexperr}"
+    return 0
+}
+
 usage() {
     # C1: явный help (rc=0) -> stdout + exit 0; ошибка использования (rc!=0,
     # дефолт) -> stderr + exit 1. Явные help-вызовы передают 0, error-вызовы
@@ -4827,6 +5030,7 @@ usage() {
     echo "  exit-ip <IPv4|off>          Адрес, с которого трафик клиентов уходит в интернет (клиенты не меняются)"
     echo "  block-ru [on|off|update]    Закрыть клиентам выход на российские IPv4-адреса; без аргумента - состояние"
     echo "  modify <имя> <пар> <зн> Изменить параметр клиента"
+    echo "  rename <старое> <новое>     Переименовать клиента: ключи, адрес и конфиг клиента прежние"
     echo "  expiry <имя> [set|extend <срок>|clear]  Срок клиента без смены ключей: показать, задать"
     echo "                        от текущего момента, продлить от текущего срока, снять"
     echo "  backup                Создать бэкап"
@@ -5015,6 +5219,7 @@ case $COMMAND in
             esac
 
             log "Добавление '$_cname'..."
+            _warn_android_name_len "$_cname"
             if generate_client "$_cname"; then
                 log "Клиент '$_cname' добавлен."
                 # .png упоминаем только если QR реально создан (qrencode может
@@ -5170,8 +5375,19 @@ case $COMMAND in
             for _rname in "${_valid_names[@]}"; do
                 log "Удаление '$_rname'..."
                 if remove_peer_from_server "$_rname"; then
-                    _remove_client_files "$_rname"
-                    remove_client_expiry "$_rname"
+                    # Файлы и метку срока - под блокировкой и только если имени
+                    # в конфиге по-прежнему нет: между снятием пира и зачисткой
+                    # rename или add мог отдать это имя другому клиенту, и его
+                    # файлы и срок стирать нельзя. Как у крона.
+                    _rm_cl=0; _expiry_cleanup_if_absent "$_rname" || _rm_cl=$?
+                    if (( _rm_cl == 2 )); then
+                        log_warn "Имя '$_rname' уже занял другой клиент (rename или add во время удаления): его файлы и срок оставлены."
+                    elif (( _rm_cl != 0 )); then
+                        # Блокировку не дали: удалять вслепую нельзя, имя мог уже
+                        # занять другой клиент. Файлы оставляем и называем, код 1.
+                        log_error "Клиент '$_rname' снят с сервера, но его файлы не удалены: блокировка конфига не получена. Если клиента '$_rname' нет в list, удалите вручную: $AWG_DIR/${_rname}.conf, .png, .vpnuri, .vpnuri.png, $KEYS_DIR/${_rname}.private, .public, ${EXPIRY_DIR:-$AWG_DIR/expiry}/${_rname}"
+                        _cmd_rc=1
+                    fi
                     log "Клиент '$_rname' удалён."
                     ((_removed++))
                     _jr+=("{\"name\":\"$(json_escape "$_rname")\",\"status\":\"removed\"}")
@@ -5374,6 +5590,9 @@ case $COMMAND in
         ;;
     expiry)
         client_expiry_cmd "${ARGS[@]}" || _cmd_rc=1
+        ;;
+    rename)
+        rename_client "${ARGS[@]}" || _cmd_rc=1
         ;;
     restart)
         log "Перезапуск сервиса..."

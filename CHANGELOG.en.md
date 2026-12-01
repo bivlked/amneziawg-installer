@@ -12,6 +12,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [6.5.0] - 2026-12-01
+
+**v6.5.0** - `manage rename` renames a client without new keys; `check --json` reports the entry and exit addresses.
+
+### Added
+
+- `manage rename <old> <new>` renames a client without new keys ([D#247](https://github.com/bivlked/amneziawg-installer/discussions/247), thanks to @AfanasievAA for the analysis). Before, a new name took `remove` and `add`, that is, a new key pair and importing the config again. A client's name lives only on the server, in the `#_Name` marker and in the file names, so the `.conf`, both QR codes, the `.vpnuri`, the keys, the expiry stamp and the `.conf.bak-*` copies simply move to the new name, and the connection does not drop. Everything runs under the config lock, the marker in `awg0.conf` is written last, and a failure half way through moves the files back to the old name. If a client with the new name exists, the command refuses; if only its files are left on disk, it changes nothing and names those files. `--json` is supported.
+- `add` and `rename` warn when a client name is longer than 15 characters: the AmneziaWG app on Android takes the tunnel name from the file name and does not import such a file. The name itself is still accepted.
+- `check --json` reports the entry and exit addresses ([#439](https://github.com/bivlked/amneziawg-installer/issues/439), asked by @dima-bzz for a manager on top of the installer). `endpoint` is the saved `AWG_ENDPOINT`, or `null` when it is not set: `check` does not go to the network for the public IP, it is polled regularly. `exit_ip` is the exit address from the SNAT rule (`manage exit-ip`), or `null`. Both fields are in every answer of the check itself, including `ok: false`.
+
+### Fixed
+
+- `remove` no longer deletes the files and expiry of a client that took the same name while the removal ran. `remove` drops the peer and deletes the files and the expiry stamp right after, and if `add` or the new `rename` gave the name to another client in that moment, its expiry was lost and the client silently became permanent. Now the files and the stamp go under the config lock and only while the name is absent from the config, as the cron job for expired clients has long done. If the lock cannot be acquired, the files stay, the command names them and exits with code 1.
+
 ## [6.4.1] - 2026-12-01
 
 **v6.4.1** - client files keep the ACL of `/root/awg`: a separate user, a bot for example, reads them after `add`, `regen`, `modify`, `expiry` and `restore`.
@@ -2458,7 +2472,8 @@ Major security and reliability update after several consecutive code audits. The
 - Diagnostic report (`--diagnostic`).
 - Full uninstall (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.5.0...HEAD
+[6.5.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...v6.5.0
 [6.4.1]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...v6.4.1
 [6.4.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.13...v6.4.0
 [6.3.13]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.12...v6.3.13
