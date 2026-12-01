@@ -5361,8 +5361,18 @@ case $COMMAND in
             for _rname in "${_valid_names[@]}"; do
                 log "Удаление '$_rname'..."
                 if remove_peer_from_server "$_rname"; then
-                    _remove_client_files "$_rname"
-                    remove_client_expiry "$_rname"
+                    # Файлы и метку срока - под блокировкой и только если имени
+                    # в конфиге по-прежнему нет: между снятием пира и зачисткой
+                    # rename или add мог отдать это имя другому клиенту, и его
+                    # файлы и срок стирать нельзя. Как у крона.
+                    _rm_cl=0; _expiry_cleanup_if_absent "$_rname" || _rm_cl=$?
+                    if (( _rm_cl == 2 )); then
+                        log_warn "Имя '$_rname' уже занял другой клиент (rename или add во время удаления): его файлы и срок оставлены."
+                    elif (( _rm_cl != 0 )); then
+                        # Блокировку не дали: зачистка без неё, как было до 6.5.0.
+                        _remove_client_files "$_rname"
+                        remove_client_expiry "$_rname"
+                    fi
                     log "Клиент '$_rname' удалён."
                     ((_removed++))
                     _jr+=("{\"name\":\"$(json_escape "$_rname")\",\"status\":\"removed\"}")

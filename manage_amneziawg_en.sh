@@ -5435,8 +5435,19 @@ case $COMMAND in
             for _rname in "${_valid_names[@]}"; do
                 log "Removing '$_rname'..."
                 if remove_peer_from_server "$_rname"; then
-                    _remove_client_files "$_rname"
-                    remove_client_expiry "$_rname"
+                    # Files and the expiry stamp go under the lock and only while
+                    # the name is still absent from the config: between dropping
+                    # the peer and the cleanup a rename or add may have given the
+                    # name to another client, whose files and expiry must stay.
+                    # Same as the cron job.
+                    _rm_cl=0; _expiry_cleanup_if_absent "$_rname" || _rm_cl=$?
+                    if (( _rm_cl == 2 )); then
+                        log_warn "The name '$_rname' is already taken by another client (rename or add during the removal): its files and expiry are kept."
+                    elif (( _rm_cl != 0 )); then
+                        # No lock: clean up without it, as before 6.5.0.
+                        _remove_client_files "$_rname"
+                        remove_client_expiry "$_rname"
+                    fi
                     log "Client '$_rname' removed."
                     ((_removed++))
                     _jr+=("{\"name\":\"$(json_escape "$_rname")\",\"status\":\"removed\"}")

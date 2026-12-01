@@ -398,6 +398,43 @@ _signal_mid_move() {
     require_jq; each_manage _signal_mid_move
 }
 
+# ---------- remove next to a concurrent rename ----------
+
+# remove drops the peer, then the files and the stamp. A rename (or add) of
+# another client into the same name can land in between; remove must then
+# leave the new client's files and stamp alone (checked under the config lock).
+_remove_vs_rename() {
+    make_alice_full
+    LIB_APPEND='eval "_orig_$(declare -f remove_peer_from_server)"
+remove_peer_from_server() {
+    _orig_remove_peer_from_server "$@" || return
+    printf "\n[Peer]\n#_Name = alice\nPublicKey = PK_dave\nAllowedIPs = 10.9.9.9/32\n" >> "$SERVER_CONF_FILE"
+    printf "renamed\n" > "$AWG_DIR/alice.conf"
+    printf "9999999999\n" > "$EXPIRY_DIR/alice"
+}' manage "$1" remove alice --yes --json
+    [ "$status" -eq 0 ] || { echo "$1: rc $status: $stderr"; return 1; }
+    [ "$(cat "$A/alice.conf" 2>/dev/null)" = renamed ] || { echo "$1: the new client's config was removed"; return 1; }
+    [ "$(cat "$E/alice" 2>/dev/null)" = 9999999999 ] || { echo "$1: the new client's expiry was removed"; return 1; }
+    [ -s "$EXPIRY_CRON" ] || { echo "$1: cron removed"; return 1; }
+}
+@test "remove keeps the files and expiry of a client that took the name in the meantime (RU+EN)" {
+    require_jq; each_manage _remove_vs_rename
+}
+
+_remove_plain() {
+    make_alice_full
+    manage "$1" remove alice --yes --json
+    [ "$status" -eq 0 ] || { echo "$1: rc $status: $stderr"; return 1; }
+    local f
+    for f in alice.conf alice.png alice.vpnuri alice.vpnuri.png keys/alice.private keys/alice.public expiry/alice; do
+        [ ! -e "$A/$f" ] || { echo "$1: $f left behind"; return 1; }
+    done
+    [ ! -e "$EXPIRY_CRON" ] || { echo "$1: cron left with no stamps"; return 1; }
+}
+@test "remove still deletes every file, the stamp and the empty cron (RU+EN)" {
+    require_jq; each_manage _remove_plain
+}
+
 # ---------- name length on Android ----------
 
 _long_name_warns() {

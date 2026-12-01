@@ -22,6 +22,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `add` and `rename` warn when a client name is longer than 15 characters: the AmneziaWG app on Android takes the tunnel name from the file name and does not import such a file. The name itself is still accepted.
 - `check --json` reports the entry and exit addresses ([#439](https://github.com/bivlked/amneziawg-installer/issues/439), asked by @dima-bzz for a manager on top of the installer). `endpoint` is the saved `AWG_ENDPOINT`, or `null` when it is not set: `check` does not go to the network for the public IP, it is polled regularly. `exit_ip` is the exit address from the SNAT rule (`manage exit-ip`), or `null`. Both fields are in every answer of the check itself, including `ok: false`.
 
+### Fixed
+
+- `remove` no longer deletes the files and expiry of a client that took the same name while the removal ran. `remove` drops the peer and deletes the files and the expiry stamp right after, and if `add` or the new `rename` gave the name to another client in that moment, its expiry was lost and the client silently became permanent. Now the files and the stamp go under the config lock and only while the name is absent from the config, as the cron job for expired clients has long done.
+
 ## [6.4.1] - 2026-12-01
 
 **v6.4.1** - client files keep the ACL of `/root/awg`: a separate user, a bot for example, reads them after `add`, `regen`, `modify`, `expiry` and `restore`.
