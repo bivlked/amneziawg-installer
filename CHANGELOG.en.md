@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [6.5.0] - 2026-12-01
+
+**v6.5.0** - `manage rename` renames a client without new keys; `check --json` reports the entry and exit addresses.
+
 ### Added
 
 - `manage rename <old> <new>` renames a client without new keys ([D#247](https://github.com/bivlked/amneziawg-installer/discussions/247), thanks to @AfanasievAA for the analysis). Before, a new name took `remove` and `add`, that is, a new key pair and importing the config again. A client's name lives only on the server, in the `#_Name` marker and in the file names, so the `.conf`, both QR codes, the `.vpnuri`, the keys, the expiry stamp and the `.conf.bak-*` copies simply move to the new name, and the connection does not drop. Everything runs under the config lock, the marker in `awg0.conf` is written last, and a failure half way through moves the files back to the old name. If a client with the new name exists or its files are left on disk, the command changes nothing and names those files. `--json` is supported.
@@ -2464,7 +2468,8 @@ Major security and reliability update after several consecutive code audits. The
 - Diagnostic report (`--diagnostic`).
 - Full uninstall (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.5.0...HEAD
+[6.5.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...v6.5.0
 [6.4.1]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...v6.4.1
 [6.4.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.13...v6.4.0
 [6.3.13]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.12...v6.3.13

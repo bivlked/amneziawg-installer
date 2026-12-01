@@ -12,6 +12,10 @@
 
 ## [Unreleased]
 
+## [6.5.0] - 2026-12-01
+
+**v6.5.0** - `manage rename` переименовывает клиента без новых ключей; `check --json` отдаёт адреса входа и выхода.
+
 ### Добавлено
 
 - `manage rename <старое> <новое>` переименовывает клиента без новых ключей ([D#247](https://github.com/bivlked/amneziawg-installer/discussions/247), спасибо @AfanasievAA за разбор). Раньше сменить имя можно было только через `remove` и `add`, то есть с новой парой ключей и повторным импортом конфига. Имя клиента живёт только на сервере, в маркере `#_Name` и в именах файлов, поэтому `.conf`, оба QR, `.vpnuri`, ключи, метка срока и копии `.conf.bak-*` просто переезжают под новое имя, а соединение не прерывается. Всё делается под блокировкой конфига, маркер в `awg0.conf` пишется последним, и сбой на середине возвращает файлы под старое имя. Если клиент с новым именем уже есть или его файлы остались на диске, команда ничего не меняет и называет эти файлы. Есть `--json`.
@@ -2464,7 +2468,8 @@ Hardening-фиксы надёжности и безопасности по ре�
 - Диагностический отчет (`--diagnostic`).
 - Полная деинсталляция (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.5.0...HEAD
+[6.5.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...v6.5.0
 [6.4.1]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...v6.4.1
 [6.4.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.13...v6.4.0
 [6.3.13]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.12...v6.3.13
