@@ -12,6 +12,10 @@
 
 ## [Unreleased]
 
+## [6.6.0] - 2026-12-02
+
+**v6.6.0** - флаг установщика `--clients-subdir` кладёт файлы клиентов в отдельную папку `/root/awg/clients`.
+
 ### Добавлено
 
 - **Папка для файлов клиентов: флаг установщика `--clients-subdir` ([D#436](https://github.com/bivlked/amneziawg-installer/discussions/436), просьба @dima-bzz).** С ним новая установка кладёт `.conf`, `.png`, `.vpnuri` и `.vpnuri.png` клиентов в `/root/awg/clients`, а не прямо в `/root/awg`, где рядом лежат скрипты, ключи сервера и логи. Без флага всё как раньше, и уже работающие серверы не меняются. Команды `manage` находят клиента в любой из двух папок и меняют его файлы там, где они лежат; пути в ответах `--json` ведут туда, где файлы есть на самом деле. На сервере, где клиенты уже есть, флаг отказывает: переносить файлы установщик не умеет, такой сервер переводится переустановкой с `manage backup` и `manage restore`. restore кладёт клиентов в раскладку того сервера, на котором выполняется, а архив бэкапа остаётся прежнего вида. Если файлы одного клиента оказались в обеих папках, `regen`, `modify`, `rename` и `backup` отказывают, пока не останется одна копия, а `check` называет таких клиентов, в `--json` - в поле `clients.in_both_folders`. С default ACL на `/root/awg` папка получает ту же маску ACL, что и файлы с v6.4.1, поэтому пользователь, которому вы выдали доступ, читает файлы и в ней. Вернуться на скрипты старше 6.6.0 на сервере с папкой нельзя: они её не знают.
@@ -2480,7 +2484,8 @@ Hardening-фиксы надёжности и безопасности по ре�
 - Диагностический отчет (`--diagnostic`).
 - Полная деинсталляция (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.5.0...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.6.0...HEAD
+[6.6.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.5.0...v6.6.0
 [6.5.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...v6.5.0
 [6.4.1]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...v6.4.1
 [6.4.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.13...v6.4.0

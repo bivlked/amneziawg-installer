@@ -8,8 +8,8 @@ fi
 # ==============================================================================
 # Скрипт для установки и настройки AmneziaWG 3.x (3.1 по умолчанию; 2.0 по флагу, а также на ядрах старее 6.7 и на 32-битном ARM) на Ubuntu/Debian серверах
 # Автор: @bivlked
-# Версия: 6.5.0
-# Дата: 2026-12-01
+# Версия: 6.6.0
+# Дата: 2026-12-02
 # Репозиторий: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
@@ -39,7 +39,7 @@ _awg_ensure_sbin_path() {
 }
 _awg_ensure_sbin_path
 
-SCRIPT_VERSION="6.5.0"
+SCRIPT_VERSION="6.6.0"
 AWG_DIR="/root/awg"
 CONFIG_FILE="$AWG_DIR/awgsetup_cfg.init"
 STATE_FILE="$AWG_DIR/setup_state"
@@ -69,8 +69,8 @@ MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
 # Проверяются в step5_download_scripts() после curl.
 # Если AWG_BRANCH переопределён (не v$SCRIPT_VERSION), проверка пропускается.
 # Формат: sha256sum output (hex, 64 chars).
-COMMON_SCRIPT_SHA256="d1bfeaf24119cc7ee22f414fb0c89244703b185db84c9e59bc86a869a2a63321"
-MANAGE_SCRIPT_SHA256="3dce859a87e4d5075e30fd2b24a3de0639dbad2df8ebe981aaf561ed9161405c"
+COMMON_SCRIPT_SHA256="2fe5640db5c89bc429e1ee08023bce0e5c214e954aac9e159ce2ce32e6a75f22"
+MANAGE_SCRIPT_SHA256="86073f2a9f7582d810e9d1861496edb09d82b8b30e162a17ab5d89cb5c71e45c"
 
 # Пин модуля для ядер старее 6.7 без готового пакета (H0, 31 jul 2026). Модуль
 # из PPA там не используется (см. _kernel_supports_awg3): модуль собирается из
