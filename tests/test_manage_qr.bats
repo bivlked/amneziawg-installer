@@ -182,6 +182,7 @@ _size_driver() { # manage, "rows cols" or empty (no terminal)
         # the client folder resolver of the matching library (D#436)
         _fn "$(sed 's/manage_amneziawg/awg_common/' <<< "$1")" _awg_client_files_in
         _fn "$(sed 's/manage_amneziawg/awg_common/' <<< "$1")" awg_client_dir
+        _fn "$(sed 's/manage_amneziawg/awg_common/' <<< "$1")" awg_client_files_dir
         echo 'show_client_qr my_phone 0'
     } > "$T/size.sh"
 }
