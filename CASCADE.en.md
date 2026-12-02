@@ -371,19 +371,7 @@ Set your `CLIENT_SUBNET` and `AWG1_ENDPOINT` at the top, make the file executabl
 
 `EXTRA_RU_NETS` is optional. It exists for individual addresses you want routed through the Russian leg against what the list says. The typical case is a site in the `.ru` zone sitting behind a foreign CDN: by destination address it looks foreign, so it leaves through the far leg. Keep such addresses here, because adding them to the live `ru` set by hand achieves nothing - the next run of the script rebuilds the set and wipes them.
 
-<a id="foreign-nets"></a>
-`EXTRA_FOREIGN_NETS` is the opposite case: addresses that should leave through the foreign exit even though they are in the Russian list. The typical example is YouTube. Part of the video is served by Google caches that sit right inside Russian ISP networks: by address that is Russia, so without this variable they go direct from AWG0. If an address is in both lists, `EXTRA_FOREIGN_NETS` wins. It works with IPv4 only, like the whole cascade.
-
-The list works by address, not by domain, and every ISP has its own cache addresses, so you have to find yours. On the client, play only a YouTube video and close the rest where you can, and on AWG0 see which addresses from the Russian list it is talking to right now. Replace `172.16.17.2` with the client's address from its config (`Address`):
-
-```bash
-apt install -y conntrack
-conntrack -L -s 172.16.17.2 2>/dev/null \
-  | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^dst=/) { sub("dst=", "", $i); print $i; break }}' | sort -u \
-  | while read -r ip; do ipset test ru "$ip" 2>/dev/null && echo "$ip"; done
-```
-
-The command prints only addresses from the `ru` set, that is, the ones going direct right now. If there are no Russian sites you know among them, those are the caches. Put them into `EXTRA_FOREIGN_NETS`, space separated, and run the script again: `systemctl restart awg-routing` or, without the unit from [step 5](#step5), `bash /root/awg/awg-routing.sh`. If over time the addresses change within one network, you can put in the whole network, for example `198.51.100.0/24`.
+`EXTRA_FOREIGN_NETS` is the opposite case: addresses that should leave through the foreign exit even though they are in the Russian list. The typical example is YouTube. Part of the video is served by Google caches that sit right inside Russian ISP networks: by address that is Russia, so without this variable they go direct from AWG0. If an address is in both lists, `EXTRA_FOREIGN_NETS` wins. It works with IPv4 only, like the whole cascade. How to find the cache addresses is described [after the script steps](#foreign-nets).
 
 ```bash
 chmod +x /root/awg/awg-routing.sh
@@ -399,6 +387,30 @@ What the script does, step by step:
 4. Lays a route to AWG1 itself outside the tunnel, otherwise packets to it would loop. With `AWG1_SRC` set, it moves the tunnel to AWG1 onto that address (see [Own addresses for entry, exit and tunnel](#own-addresses)).
 5. Marks traffic: to your `EXTRA_FOREIGN_NETS` - marked first, to Russian networks - direct (`RETURN`), the rest - marked to leave via `awg1`.
 6. Adds NAT for traffic leaving via `awg1`.
+
+<a id="foreign-nets"></a>
+**How to find addresses for `EXTRA_FOREIGN_NETS`.** The list works by address, not by domain, and every ISP has its own cache addresses, so you have to find yours. On AWG0 turn on byte accounting in conntrack, then start a YouTube video on the client and let it play for a minute. Replace `172.16.17.2` with the client's address from its config (`Address`):
+
+```bash
+apt install -y conntrack
+sysctl -w net.netfilter.nf_conntrack_acct=1     # byte accounting, lasts until reboot
+# start the video on the client here and wait a minute
+conntrack -L -s 172.16.17.2 2>/dev/null \
+  | awk '{d = ""; b = 0; n = 0
+          for (i = 1; i <= NF; i++) {
+              if ($i ~ /^dst=/ && d == "") d = substr($i, 5)
+              if ($i ~ /^bytes=/ && ++n == 2) b = substr($i, 7)
+          }
+          if (d != "") s[d] += b}
+       END {for (d in s) print s[d], d}' | sort -rn \
+  | while read -r b ip; do
+        ipset test ru "$ip" 2>/dev/null && ! ipset test extra_foreign "$ip" 2>/dev/null && echo "$b $ip"
+    done | head -20
+```
+
+The command prints the addresses that go direct right now (they are in the `ru` set and not in `extra_foreign`), with the bytes the client received, largest first. A video brings megabytes, so the YouTube cache ends up in the top lines. But these are only candidates: the output also has connections of other apps, including background and already closed ones, a banking app for example. Such an address should not go abroad, so take only the lines with a large volume that showed up together with the video. Put those addresses into `EXTRA_FOREIGN_NETS`, space separated, and run the script again: `systemctl restart awg-routing` or, without the unit from [step 5](#step5), `bash /root/awg/awg-routing.sh`. If over time the addresses change within one network, you can put in the whole network, for example `198.51.100.0/24`. You can turn byte accounting off afterwards: `sysctl -w net.netfilter.nf_conntrack_acct=0`.
+
+Connections to these addresses that are already open will hang after the script runs again: they stay bound to the direct exit. Restart the video or drop them, one command per address: `conntrack -D -d 198.51.100.7`. The same happens when you take an address off the list.
 
 <a id="step5"></a>
 ## Step 5. Autostart after reboot
@@ -729,7 +741,7 @@ ipset destroy extra_foreign 2>/dev/null
 rm -f "/etc/amnezia/amneziawg/$AWG1_IF.conf" /root/awg/awg-routing.sh /root/awg/ru.zone /root/awg/ru.zone.tmp /root/awg/awg-routing.lock
 ```
 
-The `iptables` rules go before `ipset destroy`: a set cannot be removed while a rule still refers to it. The `ru_tmp` and `extra_foreign_tmp` lines remove the temporary sets in case the script was ever interrupted halfway. The `extra_foreign` lines are harmless if your script is older and you do not have that set. The timer and cron lines are harmless if you only used one of the two, and the `awg-routing` unit line if you never created the unit. If you added rules of your own on top of the script, for example for Google from [Troubleshooting](#trouble), remove those too.
+The `iptables` rules go before `ipset destroy`: a set cannot be removed while a rule still refers to it. The `ru_tmp` and `extra_foreign_tmp` lines remove the temporary sets in case the script was ever interrupted halfway. The `extra_foreign` lines are harmless if your script is older and you do not have that set. The timer and cron lines are harmless if you only used one of the two, and the `awg-routing` unit line if you never created the unit. If you added rules of your own on top of the script, for example for Google following an earlier version of [Troubleshooting](#trouble), remove those too.
 
 On AWG1, remove the client you issued for AWG0:
 
