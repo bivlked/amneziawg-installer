@@ -499,11 +499,15 @@ check_dependencies() {
 # Backup
 # ==============================================================================
 
-# _init_clients_subdir <init>: 1 when the init holds CLIENTS_SUBDIR=1, else 0.
-# The file is read in a subshell by the same parser every command uses, and the
-# key from the environment does not leak into the answer.
+# _init_clients_subdir <init>: 1 when the init holds CLIENTS_SUBDIR=1, 0 when the
+# key is absent or 0, and bad when the key line is there but its value is
+# neither 0 nor 1. The file is read in a subshell by the same parser every
+# command uses, and the key from the environment does not leak into the answer.
 _init_clients_subdir() {
-    (unset CLIENTS_SUBDIR; safe_load_config "$1" >/dev/null 2>&1; [[ "${CLIENTS_SUBDIR:-0}" == 1 ]] && echo 1 || echo 0)
+    (unset CLIENTS_SUBDIR; safe_load_config "$1" >/dev/null 2>&1
+     if [[ "${CLIENTS_SUBDIR:-}" == 1 ]]; then echo 1
+     elif [[ -z "${CLIENTS_SUBDIR:-}" ]] && grep -qE '^[[:space:]]*(export[[:space:]]+)?CLIENTS_SUBDIR=' "$1" 2>/dev/null; then echo bad
+     else echo 0; fi)
 }
 
 # _restore_client_dest <file from the archive's clients/> <client folder>: where
@@ -837,7 +841,7 @@ _restore_do_rollback() {
         chmod 600 "$CONFIG_FILE" 2>/dev/null
     fi
     if (( _cf_bad )); then
-        log_error "Rollback: client files were not returned to $AWG_DIR. They are in the snapshot $_snap (directory clients/)."
+        log_error "Rollback: client files were not returned to $_rcd. They are in the snapshot $_snap (directory clients/)."
         _inc=1
     fi
     if compgen -G "$_rtd/keys/*" >/dev/null && ! cp -a "$_rtd/keys/"* "$KEYS_DIR/" 2>/dev/null; then
@@ -5241,9 +5245,21 @@ check_dependencies || { _JSON_ERR="missing dependencies (diagnostics in stderr)"
 cd "$AWG_DIR" || die "Failed to change to $AWG_DIR"
 
 # The client file layout key (D#436) is read once for every command: otherwise
-# commands that do not load the init themselves (rename, show, qr) would look
-# for a client without a .conf as if the server had no folder.
+# commands that do not load the init themselves (rename, qr) would look for a
+# client without a .conf as if the server had no folder. A broken value is a
+# refusal, as in the installer: taking 0 would silently put files in the wrong
+# place, and restore would also rewrite the choice to 0. check names it and
+# goes on.
 CLIENTS_SUBDIR=$(_init_clients_subdir "$CONFIG_FILE")
+if [[ "$CLIENTS_SUBDIR" == bad ]]; then
+    CLIENTS_SUBDIR=0
+    _cs_msg="CLIENTS_SUBDIR in $CONFIG_FILE is neither 0 nor 1: it is unclear which folder holds the client files. Fix the line to export CLIENTS_SUBDIR=1 (folder $AWG_DIR/clients) or export CLIENTS_SUBDIR=0 and try again."
+    if [[ "$COMMAND" == check || "$COMMAND" == status ]]; then
+        log_warn "$_cs_msg"
+    else
+        die "$_cs_msg"
+    fi
+fi
 log "Running command '$COMMAND'..."
 _cmd_rc=0
 _br_refresh_helper || true

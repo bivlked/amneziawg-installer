@@ -132,10 +132,11 @@ awg_copy_inherit() {
 # Client file folder (<name>.conf, .png, .vpnuri, .vpnuri.png). An install with
 # --clients-subdir writes CLIENTS_SUBDIR=1 to awgsetup_cfg.init, and new clients
 # are created in $AWG_DIR/clients (D#436); without the key they go straight into
-# $AWG_DIR, as before 6.6.0. An existing client stays where its files are: the
-# place comes from the files, not from the key, so the expiry cron, which does
-# not read the config, finds a client in either layout. Keys (keys/) and expiry
-# stamps (expiry/) do not depend on the layout.
+# $AWG_DIR, as before 6.6.0. The place of an existing client is where its .conf
+# is ($AWG_DIR/clients before $AWG_DIR); without a .conf the key decides. The
+# expiry cron, which does not read the config, does not care: removal clears
+# both folders. Keys (keys/) and expiry stamps (expiry/) do not depend on the
+# layout.
 
 # _awg_client_files_in <dir> <name> [conf]: code 0 when the dir holds a file of
 # the client (with a third argument, only the .conf). A dangling link counts too.
@@ -170,7 +171,7 @@ awg_client_dir() {
 
 # awg_client_files_dir <name>: the folder that already holds any file of the
 # client ($AWG_DIR/clients before $AWG_DIR); with no files, as awg_client_dir.
-# For commands that work on what is on disk (rename, show, qr): a client
+# For commands that work on what is on disk (rename, qr): a client
 # without a .conf may have its other files away from where the key points.
 awg_client_files_dir() {
     if _awg_client_files_in "$AWG_DIR/clients" "$1"; then

@@ -352,11 +352,11 @@ _t_bad_value() {
     _etc_layout
     printf "export CLIENTS_SUBDIR='yes'\n" >> "$A/awgsetup_cfg.init"
     _m "$s" add bob
-    _ok
-    _only_in "$A" bob
-    [[ "$stderr" == *"CLIENTS_SUBDIR='yes'"* ]]
+    _fail
+    _nope 'compgen -G "$A/bob.*" >/dev/null || compgen -G "$A/clients/bob.*" >/dev/null'
+    [[ "$stderr" == *CLIENTS_SUBDIR*"$A/awgsetup_cfg.init"* ]]
 }
-@test "a CLIENTS_SUBDIR value other than 0/1 is named and new clients go to \$AWG_DIR" { _both _t_bad_value; }
+@test "a CLIENTS_SUBDIR value other than 0/1 stops add with the key named, no files are made" { _both _t_bad_value; }
 
 # ------------------------------------------------------------------ mixed and conflicting
 
@@ -811,3 +811,92 @@ _t_rename_no_conf() {
     [[ "$stderr" == *"$A/clients/bob.conf"* ]]
 }
 @test "rename and qr of a client without its .conf work on the files where they are; without files the key decides" { _both _t_rename_no_conf; }
+
+# ------------------------------------------------------------------ review round 6.6.0
+
+# _field <json> <key> : the first value of <key> in a manage --json answer
+_field() { printf '%s' "$1" | jq -r --arg k "$2" '[.. | objects | select(has($k)) | .[$k]] | .[0]'; }
+
+_t_json_paths() {
+    local s="$1" cmd
+    _etc_layout; _sub
+    _m "$s" add bob --json
+    _ok
+    [ "$(_field "$output" qr)" = "$A/clients/bob.png" ] || { echo "add qr: $output" >&2; return 1; }
+    [ "$(_field "$output" vpnuri)" = "$A/clients/bob.vpnuri" ] || { echo "add vpnuri: $output" >&2; return 1; }
+    for cmd in "regen bob" "modify bob DNS 9.9.9.9" "rename bob carol"; do
+        # shellcheck disable=SC2086  # the command splits into words on purpose
+        _m "$s" $cmd --json
+        _ok
+        local n=bob; [[ "$cmd" == rename* ]] && n=carol
+        [ "$(_field "$output" qr)" = "$A/clients/$n.png" ] || { echo "$cmd qr: $output" >&2; return 1; }
+        [ "$(_field "$output" vpnuri)" = "$A/clients/$n.vpnuri" ] || { echo "$cmd vpnuri: $output" >&2; return 1; }
+    done
+}
+@test "add, regen, modify and rename --json give the qr and vpnuri paths inside clients/" { _both _t_json_paths; }
+
+_t_server_conf_in_dir() {
+    local s="$1" b
+    # no _etc_layout: the server config sits in $AWG_DIR next to the clients
+    _sub
+    _m "$s" add alice
+    _ok
+    _only_in "$A/clients" alice
+    b=$(_backup "$s")
+    [ -n "$b" ]
+    _m "$s" restore "$b"
+    _ok
+    [ -f "$A/awg0.conf" ] || { echo "server config not back in \$AWG_DIR" >&2; return 1; }
+    [ ! -e "$A/clients/awg0.conf" ] || { echo "server config landed in clients/" >&2; return 1; }
+    _only_in "$A/clients" alice
+    b=$(_backup "$s")
+    [ -n "$b" ] || { echo "a second backup refused after restore" >&2; return 1; }
+}
+@test "with the server config inside \$AWG_DIR restore puts it back there, not into clients/" { _both _t_server_conf_in_dir; }
+
+_t_bad_key() {
+    local s="$1" b
+    _etc_layout; _sub
+    _m "$s" add alice
+    _ok
+    b=$(_backup "$s")
+    [ -n "$b" ]
+    # a trailing space after a hand edit: the value is neither 0 nor 1
+    sed -i 's/^export CLIENTS_SUBDIR=1$/export CLIENTS_SUBDIR=1 /' "$A/awgsetup_cfg.init"
+    grep -qx 'export CLIENTS_SUBDIR=1 ' "$A/awgsetup_cfg.init"
+    _m "$s" add bob
+    _fail
+    [[ "$stderr" == *CLIENTS_SUBDIR*"$A/awgsetup_cfg.init"* ]] || { echo "add: $stderr" >&2; return 1; }
+    _nope 'compgen -G "$A/bob.*" >/dev/null || compgen -G "$A/clients/bob.*" >/dev/null'
+    _m "$s" restore "$b"
+    _fail
+    [[ "$stderr" == *CLIENTS_SUBDIR* ]]
+    grep -qx 'export CLIENTS_SUBDIR=1 ' "$A/awgsetup_cfg.init" || { echo "restore rewrote the key" >&2; return 1; }
+    _only_in "$A/clients" alice
+    # check names it and still runs
+    _m "$s" check
+    [[ "$stderr" == *CLIENTS_SUBDIR*"0"*"1"* ]] || { echo "check: $stderr" >&2; return 1; }
+    [[ "$stderr" != *"Скрипт управления завершил работу с ошибкой"* ]]
+}
+@test "a broken CLIENTS_SUBDIR value is a refusal for add and restore, check names it and goes on" { _both _t_bad_key; }
+
+@test "installer: the flag survives the round trip init write and read by the installer and the library, both twins" {
+    local s lib out
+    for s in "${INSTALLERS[@]}"; do
+        lib=awg_common.sh; [[ "$s" == *_en.sh ]] && lib=awg_common_en.sh
+        rm -f "$A/awgsetup_cfg.init" "$A"/*.conf
+        out=$(timeout 30 bash -c '
+            die() { echo "DIE: $*"; exit 1; }; log() { :; }; log_warn() { echo "WARN: $*"; }; log_error() { :; }; log_debug() { :; }
+            eval "$(awk "/^configure_clients_subdir\\(\\) \\{/,/^\\}/" "$1")"
+            eval "$(awk "/^_awg_save_init\\(\\) \\{/,/^\\}/" "$1")"
+            eval "$(awk "/^safe_load_config\\(\\) \\{\$/,/^\\}\$/" "$1")"
+            AWG_DIR=$2; CONFIG_FILE=$2/awgsetup_cfg.init; MANAGE_SCRIPT_PATH=$2/manage_amneziawg.sh; _install_temp_files=()
+            CLI_CLIENTS_SUBDIR=1; unset CLIENTS_SUBDIR
+            configure_clients_subdir; _awg_save_init
+            unset CLIENTS_SUBDIR; safe_load_config "$CONFIG_FILE" >/dev/null 2>&1
+            echo "INST=${CLIENTS_SUBDIR:-unset}"
+            ( unset CLIENTS_SUBDIR; . "$3" >/dev/null 2>&1; safe_load_config "$CONFIG_FILE" >/dev/null 2>&1; echo "LIB=${CLIENTS_SUBDIR:-unset}" )
+        ' _ "$BATS_TEST_DIRNAME/../$s" "$A" "$BATS_TEST_DIRNAME/../$lib" 2>&1 || true)
+        [[ "$out" == *"INST=1"* && "$out" == *"LIB=1"* ]] || { echo "$s: $out"; return 1; }
+    done
+}

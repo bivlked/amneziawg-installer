@@ -493,11 +493,15 @@ check_dependencies() {
 # Резервное копирование
 # ==============================================================================
 
-# _init_clients_subdir <init>: 1, если в init записано CLIENTS_SUBDIR=1, иначе 0.
+# _init_clients_subdir <init>: 1, если в init записано CLIENTS_SUBDIR=1, 0 - если
+# ключа нет или он 0, и bad, если строка ключа есть, но значение не 0 и не 1.
 # Файл читается в подоболочке тем же разбором, что у всех команд, и ключ из
 # окружения в ответ не попадает.
 _init_clients_subdir() {
-    (unset CLIENTS_SUBDIR; safe_load_config "$1" >/dev/null 2>&1; [[ "${CLIENTS_SUBDIR:-0}" == 1 ]] && echo 1 || echo 0)
+    (unset CLIENTS_SUBDIR; safe_load_config "$1" >/dev/null 2>&1
+     if [[ "${CLIENTS_SUBDIR:-}" == 1 ]]; then echo 1
+     elif [[ -z "${CLIENTS_SUBDIR:-}" ]] && grep -qE '^[[:space:]]*(export[[:space:]]+)?CLIENTS_SUBDIR=' "$1" 2>/dev/null; then echo bad
+     else echo 0; fi)
 }
 
 # _restore_client_dest <файл из clients/ архива> <папка клиентов>: куда его
@@ -824,7 +828,7 @@ _restore_do_rollback() {
         chmod 600 "$CONFIG_FILE" 2>/dev/null
     fi
     if (( _cf_bad )); then
-        log_error "Откат: клиентские файлы не возвращены в $AWG_DIR. Они есть в снимке $_snap (каталог clients/)."
+        log_error "Откат: клиентские файлы не возвращены в $_rcd. Они есть в снимке $_snap (каталог clients/)."
         _inc=1
     fi
     if compgen -G "$_rtd/keys/*" >/dev/null && ! cp -a "$_rtd/keys/"* "$KEYS_DIR/" 2>/dev/null; then
@@ -5171,8 +5175,19 @@ cd "$AWG_DIR" || die "Ошибка перехода в $AWG_DIR"
 
 # Ключ раскладки файлов клиентов (D#436) читается один раз для всех команд:
 # иначе папку клиента без .conf команды, которые сами init не грузят (rename,
-# show, qr), искали бы так, будто сервер без папки.
+# qr), искали бы так, будто сервер без папки. Испорченное значение - отказ, как
+# у установщика: подставить 0 значило бы молча класть файлы не туда, а restore
+# ещё и переписал бы выбор на 0. check его называет и работает дальше.
 CLIENTS_SUBDIR=$(_init_clients_subdir "$CONFIG_FILE")
+if [[ "$CLIENTS_SUBDIR" == bad ]]; then
+    CLIENTS_SUBDIR=0
+    _cs_msg="CLIENTS_SUBDIR в $CONFIG_FILE не 0 и не 1: непонятно, в какой папке файлы клиентов. Исправьте строку на export CLIENTS_SUBDIR=1 (папка $AWG_DIR/clients) или export CLIENTS_SUBDIR=0 и повторите."
+    if [[ "$COMMAND" == check || "$COMMAND" == status ]]; then
+        log_warn "$_cs_msg"
+    else
+        die "$_cs_msg"
+    fi
+fi
 log "Запуск команды '$COMMAND'..."
 _cmd_rc=0
 _br_refresh_helper || true

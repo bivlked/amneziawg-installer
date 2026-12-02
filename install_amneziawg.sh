@@ -69,8 +69,8 @@ MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
 # Проверяются в step5_download_scripts() после curl.
 # Если AWG_BRANCH переопределён (не v$SCRIPT_VERSION), проверка пропускается.
 # Формат: sha256sum output (hex, 64 chars).
-COMMON_SCRIPT_SHA256="2fe5640db5c89bc429e1ee08023bce0e5c214e954aac9e159ce2ce32e6a75f22"
-MANAGE_SCRIPT_SHA256="86073f2a9f7582d810e9d1861496edb09d82b8b30e162a17ab5d89cb5c71e45c"
+COMMON_SCRIPT_SHA256="a3edf4536b73efbbd7de971f92000e7b84507d416d25aee8012681e5330ce628"
+MANAGE_SCRIPT_SHA256="eb5a4245c6ea995c0ef426ddf5fcac6f895fe1d057940c4eb93d2b621d8c989c"
 
 # Пин модуля для ядер старее 6.7 без готового пакета (H0, 31 jul 2026). Модуль
 # из PPA там не используется (см. _kernel_supports_awg3): модуль собирается из
@@ -4367,7 +4367,7 @@ configure_clients_subdir() {
     esac
     if [[ "${CLI_CLIENTS_SUBDIR:-0}" -eq 1 && "${CLIENTS_SUBDIR:-0}" -ne 1 ]]; then
         if compgen -G "$AWG_DIR/*.conf" > /dev/null; then
-            die "--clients-subdir работает только на новой установке: в $AWG_DIR уже есть файлы клиентов (*.conf), а переносить их установщик не умеет. Чтобы перевести этот сервер на папку: sudo bash $MANAGE_SCRIPT_PATH backup, удаление (--uninstall), установка с --clients-subdir, затем restore этого бэкапа."
+            die "--clients-subdir работает только на новой установке: в $AWG_DIR уже есть файлы клиентов (*.conf), а переносить их установщик не умеет. Чтобы перевести этот сервер на папку: sudo bash $MANAGE_SCRIPT_PATH backup, копия архива из $AWG_DIR/backups за пределы $AWG_DIR (удаление стирает эту папку), удаление (--uninstall), установка с --clients-subdir, затем restore этого архива."
         fi
         CLIENTS_SUBDIR=1
     fi
