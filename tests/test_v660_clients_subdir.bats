@@ -660,6 +660,9 @@ _inst() {
             : > "$AWG_DIR/clients/n.conf"
             [ "$(awg_client_dir n)" = "$AWG_DIR/clients" ] || { echo "$src: .conf wins over a leftover"; exit 1; }
             awg_client_in_both n || { echo "$src: both not seen"; exit 1; }
+            : > "$AWG_DIR/n.conf"
+            [ "$(awg_client_dir n)" = "$AWG_DIR/clients" ] || { echo "$src: .conf in both, clients/ is not first"; exit 1; }
+            rm -f "$AWG_DIR/n.conf"
             rm -f "$AWG_DIR/n.png"
             ln -s /nonexistent "$AWG_DIR/n.vpnuri"
             awg_client_in_both n || { echo "$src: a dangling link not seen"; exit 1; }
