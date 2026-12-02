@@ -148,9 +148,11 @@ _awg_client_files_in() {
     return 1
 }
 
-# awg_client_dir <name>: prints the client's file folder. First where its .conf
-# is, then where any of its files is ($AWG_DIR/clients before $AWG_DIR); with no
-# files anywhere, the folder for new clients by CLIENTS_SUBDIR. Takes no lock:
+# awg_client_dir <name>: prints the client's file folder, the one that holds its
+# .conf ($AWG_DIR/clients before $AWG_DIR). Without a .conf, the folder for new
+# clients by CLIENTS_SUBDIR: a leftover such as an old QR code does not decide
+# the place, or regen without a .conf would build the new set in one folder and
+# edit it in the other. Takes no lock:
 # add, regen, modify and rename already hold it, and a second flock on the same
 # file through another descriptor would hang the process on itself.
 awg_client_dir() {
@@ -158,10 +160,6 @@ awg_client_dir() {
     if _awg_client_files_in "$sub" "$1" conf; then
         printf '%s\n' "$sub"
     elif _awg_client_files_in "$AWG_DIR" "$1" conf; then
-        printf '%s\n' "$AWG_DIR"
-    elif _awg_client_files_in "$sub" "$1"; then
-        printf '%s\n' "$sub"
-    elif _awg_client_files_in "$AWG_DIR" "$1"; then
         printf '%s\n' "$AWG_DIR"
     elif [[ "${CLIENTS_SUBDIR:-0}" == 1 ]]; then
         printf '%s\n' "$sub"
@@ -6006,7 +6004,7 @@ _awg_client_artifacts_check_body() {
 # early-error paths of generate_client - C10: do not leave orphan keys when a
 # step fails before the peer is committed to the server config.
 _rollback_client_artifacts() {
-    rm -f "$KEYS_DIR/$1.private" "$KEYS_DIR/$1.public" "$AWG_DIR/$1.conf"
+    rm -f "$KEYS_DIR/$1.private" "$KEYS_DIR/$1.public" "$AWG_DIR/$1.conf" "$AWG_DIR/clients/$1.conf"
 }
 
 # Full set of client artifacts (conf/png/vpnuri/vpnuri.png + keys). A single

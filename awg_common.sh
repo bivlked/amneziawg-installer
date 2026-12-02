@@ -147,9 +147,10 @@ _awg_client_files_in() {
     return 1
 }
 
-# awg_client_dir <имя>: печатает папку файлов клиента. Сначала там, где лежит
-# его .conf, потом там, где есть любой его файл ($AWG_DIR/clients раньше
-# $AWG_DIR); файлов нет нигде - папка для новых клиентов по CLIENTS_SUBDIR.
+# awg_client_dir <имя>: печатает папку файлов клиента - ту, где лежит его .conf
+# ($AWG_DIR/clients раньше $AWG_DIR). Без .conf - папка для новых клиентов по
+# CLIENTS_SUBDIR: остаток вроде старого QR место клиента не задаёт, иначе regen
+# без .conf собрал бы новый комплект в одной папке, а правил его в другой.
 # Блокировку не берёт: её уже держат add, regen, modify и rename, а второй
 # flock на тот же файл через другой дескриптор повесил бы процесс на самом себе.
 awg_client_dir() {
@@ -157,10 +158,6 @@ awg_client_dir() {
     if _awg_client_files_in "$sub" "$1" conf; then
         printf '%s\n' "$sub"
     elif _awg_client_files_in "$AWG_DIR" "$1" conf; then
-        printf '%s\n' "$AWG_DIR"
-    elif _awg_client_files_in "$sub" "$1"; then
-        printf '%s\n' "$sub"
-    elif _awg_client_files_in "$AWG_DIR" "$1"; then
         printf '%s\n' "$AWG_DIR"
     elif [[ "${CLIENTS_SUBDIR:-0}" == 1 ]]; then
         printf '%s\n' "$sub"
@@ -5603,7 +5600,7 @@ generate_qr_vpnuri() {
 # в early-error путях generate_client - C10: не оставлять orphan-ключи при сбое
 # до коммита пира в серверный конфиг.
 _rollback_client_artifacts() {
-    rm -f "$KEYS_DIR/$1.private" "$KEYS_DIR/$1.public" "$AWG_DIR/$1.conf"
+    rm -f "$KEYS_DIR/$1.private" "$KEYS_DIR/$1.public" "$AWG_DIR/$1.conf" "$AWG_DIR/clients/$1.conf"
 }
 
 # _awg31_require_client_tools : инструменты, без которых профиль 3.1 неполон.

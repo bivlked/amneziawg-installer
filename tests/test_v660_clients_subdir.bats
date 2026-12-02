@@ -404,7 +404,7 @@ _t_both_refused() {
     [ -f "$A/clients/alice.conf" ] && [ -f "$A/alice.conf" ]
     _m "$s" backup
     _fail
-    [[ "$stderr" == *"alice.conf"* ]]
+    [[ "$stderr" == *alice*"$A/clients"* ]]
     [ "$(_nbackups)" -eq 0 ]
     # remove clears both copies: a leftover in the other folder would bring the client back
     _m "$s" remove alice
@@ -535,13 +535,25 @@ _t_acl_folder() {
 }
 
 _t_link_refused() {
-    local s="$1"
+    local s="$1" b
     _etc_layout; _sub
     mkdir "$TEST_DIR/elsewhere"
     ln -s "$TEST_DIR/elsewhere" "$A/clients"
     _m "$s" add bob
     _fail
     _nope 'compgen -G "$TEST_DIR/elsewhere/*" >/dev/null'
+    # restore and its rollback do not delete through the link either
+    rm "$A/clients"
+    _m "$s" add carol
+    _ok
+    b=$(_backup "$s")
+    [ -n "$b" ]
+    mv "$A/clients" "$TEST_DIR/real"
+    printf 'keep' > "$TEST_DIR/elsewhere/dave.conf"
+    ln -s "$TEST_DIR/elsewhere" "$A/clients"
+    _m "$s" restore "$b"
+    _fail
+    [ "$(cat "$TEST_DIR/elsewhere/dave.conf")" = keep ]
 }
 @test "clients/ as a symlink is refused, nothing is written through it" { _both _t_link_refused; }
 
@@ -645,7 +657,7 @@ _inst() {
     done
 }
 
-@test "library: the client folder resolver picks the .conf first, clients/ before \$AWG_DIR, then the key" {
+@test "library: the client folder resolver goes by the .conf, clients/ before \$AWG_DIR, then by the key" {
     local src
     for src in awg_common.sh awg_common_en.sh; do
         (
@@ -656,7 +668,7 @@ _inst() {
             CLIENTS_SUBDIR=1
             [ "$(awg_client_dir n)" = "$AWG_DIR/clients" ] || { echo "$src: no files, key"; exit 1; }
             : > "$AWG_DIR/n.png"
-            [ "$(awg_client_dir n)" = "$AWG_DIR" ] || { echo "$src: a leftover in \$AWG_DIR"; exit 1; }
+            [ "$(awg_client_dir n)" = "$AWG_DIR/clients" ] || { echo "$src: a leftover in \$AWG_DIR decided the place"; exit 1; }
             : > "$AWG_DIR/clients/n.conf"
             [ "$(awg_client_dir n)" = "$AWG_DIR/clients" ] || { echo "$src: .conf wins over a leftover"; exit 1; }
             awg_client_in_both n || { echo "$src: both not seen"; exit 1; }
@@ -670,6 +682,8 @@ _inst() {
             awg_client_in_both n && { echo "$src: both without a file"; exit 1; }
             CLIENTS_SUBDIR=0; : > "$AWG_DIR/m.conf"; : > "$AWG_DIR/clients/m.png"
             [ "$(awg_client_dir m)" = "$AWG_DIR" ] || { echo "$src: .conf in \$AWG_DIR before a leftover in clients/"; exit 1; }
+            CLIENTS_SUBDIR=0; rm -f "$AWG_DIR/m.conf"
+            [ "$(awg_client_dir m)" = "$AWG_DIR" ] || { echo "$src: a leftover in clients/ decided the place"; exit 1; }
             exit 0
         )
     done
@@ -702,3 +716,66 @@ _t_show_subdir() {
     _ok
 }
 @test "qr finds the config and the vpn:// link of a client in clients/" { _both _t_show_subdir; }
+
+_t_regen_recovery_leftover() {
+    local s="$1" f
+    _etc_layout; _sub
+    _m "$s" add alice
+    _ok
+    # the config is gone, a stale QR of it is left in $AWG_DIR: regen rebuilds the
+    # set where the key says, and every rebuilt file is in that one folder
+    rm -f "$A/clients/alice.conf" "$A/clients/alice.png" "$A/clients/alice.vpnuri" "$A/clients/alice.vpnuri.png"
+    printf 'stale' > "$A/alice.png"
+    _m "$s" regen alice
+    _ok
+    for f in alice.conf alice.png alice.vpnuri; do
+        [ -f "$A/clients/$f" ] || { echo "$f not rebuilt in clients/" >&2; return 1; }
+    done
+    [ ! -e "$A/alice.conf" ]
+    grep -q '^PrivateKey' "$A/clients/alice.conf"
+    # the stale file is left for the user and named by check
+    _m "$s" check --json
+    [ "$(printf '%s' "$output" | jq -c .clients.in_both_folders)" = '["alice"]' ]
+}
+@test "regen without a .conf on a clients/ server rebuilds the whole set in clients/, a stale file elsewhere is named" { _both _t_regen_recovery_leftover; }
+
+_t_add_over_leftover() {
+    local s="$1"
+    _etc_layout; _sub
+    printf 'stale' > "$A/bob.png"
+    _m "$s" add bob --json
+    _ok
+    _only_in "$A/clients" bob
+    [ "$(_conf_of "$output")" = "$A/clients/bob.conf" ]
+}
+@test "add on a clients/ server goes to clients/ even when a stale file of the name is left in \$AWG_DIR" { _both _t_add_over_leftover; }
+
+_t_add_rollback_subdir() {
+    local s="$1"
+    _etc_layout; _sub
+    # the peer cannot be written: add rolls back the config it rendered in clients/
+    _lib_for "$s"
+    printf 'add_peer_to_server() { return 1; }\n' >> "$A/awg_common.sh"
+    run --separate-stderr timeout 60 bash "$s" add bob --yes "${MOCK_ARGS[@]}"
+    _fail
+    [ ! -e "$A/clients/bob.conf" ] || { echo "config left after rollback" >&2; return 1; }
+    [ ! -e "$A/keys/bob.private" ]
+    _m "$s" add bob
+    _ok
+    _only_in "$A/clients" bob
+}
+@test "a failed add on a clients/ server removes the config it rendered there, and add works again" { _both _t_add_rollback_subdir; }
+
+_t_backup_split_client() {
+    local s="$1"
+    _etc_layout; _sub
+    _m "$s" add alice
+    _ok
+    # one client, different files in the two folders: not a name clash, still a refusal
+    mv "$A/clients/alice.vpnuri" "$A/alice.vpnuri"
+    _m "$s" backup
+    _fail
+    [[ "$stderr" == *alice* ]]
+    [ "$(_nbackups)" -eq 0 ]
+}
+@test "backup refuses a client whose files are split between the two folders" { _both _t_backup_split_client; }

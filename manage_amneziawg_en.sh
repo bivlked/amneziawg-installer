@@ -598,14 +598,21 @@ _backup_configs_nolock() {
     fi
     # Client files (*.conf required, *.png and *.vpnuri when possible, they are
     # regenerated from the configs) from $AWG_DIR and from $AWG_DIR/clients
-    # (D#436) into one clients/ section of the archive, as before 6.6.0. The same
-    # file name in both folders is a refusal: the second copy would silently
-    # overwrite the first.
-    local _bd _bf _bn
+    # (D#436) into one clients/ section of the archive, as before 6.6.0. Files of
+    # one client in both folders are a refusal: the archive would merge them into
+    # one set, and the second copy of a file name would silently overwrite the
+    # first.
+    local _bd _bf _bn _nm
     for _bd in "$AWG_DIR" "$AWG_DIR/clients"; do
         for _bf in "$_bd"/*.conf "$_bd"/*.png "$_bd"/*.vpnuri; do
             [[ -e "$_bf" || -L "$_bf" ]] || continue
             _bn="${_bf##*/}"
+            _nm="${_bn%.vpnuri.png}"; _nm="${_nm%.png}"; _nm="${_nm%.vpnuri}"; _nm="${_nm%.conf}"
+            if [[ "$_bd" != "$AWG_DIR" ]] && awg_client_in_both "$_nm"; then
+                log_error "Files of client $_nm are both in $AWG_DIR and in $AWG_DIR/clients - backup not created. Keep one copy and try again."
+                rm -rf "$td"
+                return 1
+            fi
             if [[ -e "$td/clients/$_bn" || -L "$td/clients/$_bn" ]]; then
                 log_error "File $_bn is both in $AWG_DIR and in $AWG_DIR/clients - backup not created. Keep one copy and try again."
                 rm -rf "$td"
@@ -790,8 +797,9 @@ _restore_do_rollback() {
     # the configs. A copy failure after the removal is said out loud: otherwise
     # rollback would silently leave an empty set with rolled_back=true.
     if [[ -d "$_rtd/clients" ]]; then
-        rm -f "$AWG_DIR"/*.conf "$AWG_DIR"/*.png "$AWG_DIR"/*.vpnuri \
-            "$AWG_DIR"/clients/*.conf "$AWG_DIR"/clients/*.png "$AWG_DIR"/clients/*.vpnuri 2>/dev/null
+        rm -f "$AWG_DIR"/*.conf "$AWG_DIR"/*.png "$AWG_DIR"/*.vpnuri 2>/dev/null
+        [[ -L "$AWG_DIR/clients" ]] \
+            || rm -f "$AWG_DIR"/clients/*.conf "$AWG_DIR"/clients/*.png "$AWG_DIR"/clients/*.vpnuri 2>/dev/null
         if compgen -G "$AWG_DIR/*.conf" >/dev/null || compgen -G "$AWG_DIR/*.png" >/dev/null \
             || compgen -G "$AWG_DIR/*.vpnuri" >/dev/null || compgen -G "$AWG_DIR/clients/*.conf" >/dev/null \
             || compgen -G "$AWG_DIR/clients/*.png" >/dev/null || compgen -G "$AWG_DIR/clients/*.vpnuri" >/dev/null; then
@@ -1243,6 +1251,10 @@ restore_backup() {
         # install with --clients-subdir, puts the clients into $AWG_DIR/clients,
         # and the key in the init stays as it was.
         local _rsub _rcd="$AWG_DIR"
+        if [[ -L "$AWG_DIR/clients" ]]; then
+            log_error "$AWG_DIR/clients is a symbolic link, not a folder: restore aborted (triggering rollback), files behind the link are left alone."
+            return 1
+        fi
         _rsub=$(_init_clients_subdir "$CONFIG_FILE")
         [[ "$_rsub" == 1 ]] && _rcd="$AWG_DIR/clients"
         rm -f "$AWG_DIR"/*.conf "$AWG_DIR"/*.png "$AWG_DIR"/*.vpnuri \

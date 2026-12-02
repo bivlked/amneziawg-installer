@@ -592,13 +592,20 @@ _backup_configs_nolock() {
     fi
     # Файлы клиентов (*.conf - обязательно, *.png и *.vpnuri - по возможности,
     # их перевыпускают из конфигов) из $AWG_DIR и из $AWG_DIR/clients (D#436) в
-    # один раздел clients/ архива, как до 6.6.0. Одно имя файла в обеих папках -
-    # отказ: вторая копия молча затёрла бы первую.
-    local _bd _bf _bn
+    # один раздел clients/ архива, как до 6.6.0. Файлы одного клиента в обеих
+    # папках - отказ: в архиве они слились бы в один комплект, а одинаковое имя
+    # файла вторая копия молча затёрла бы.
+    local _bd _bf _bn _nm
     for _bd in "$AWG_DIR" "$AWG_DIR/clients"; do
         for _bf in "$_bd"/*.conf "$_bd"/*.png "$_bd"/*.vpnuri; do
             [[ -e "$_bf" || -L "$_bf" ]] || continue
             _bn="${_bf##*/}"
+            _nm="${_bn%.vpnuri.png}"; _nm="${_nm%.png}"; _nm="${_nm%.vpnuri}"; _nm="${_nm%.conf}"
+            if [[ "$_bd" != "$AWG_DIR" ]] && awg_client_in_both "$_nm"; then
+                log_error "Файлы клиента $_nm лежат и в $AWG_DIR, и в $AWG_DIR/clients - бэкап не создан. Оставьте одну копию и повторите."
+                rm -rf "$td"
+                return 1
+            fi
             if [[ -e "$td/clients/$_bn" || -L "$td/clients/$_bn" ]]; then
                 log_error "Файл $_bn есть и в $AWG_DIR, и в $AWG_DIR/clients - бэкап не создан. Оставьте одну копию и повторите."
                 rm -rf "$td"
@@ -778,8 +785,9 @@ _restore_do_rollback() {
     # Сбой копирования после удаления называется вслух: иначе откат молча
     # оставил бы пустой набор при rolled_back=true.
     if [[ -d "$_rtd/clients" ]]; then
-        rm -f "$AWG_DIR"/*.conf "$AWG_DIR"/*.png "$AWG_DIR"/*.vpnuri \
-            "$AWG_DIR"/clients/*.conf "$AWG_DIR"/clients/*.png "$AWG_DIR"/clients/*.vpnuri 2>/dev/null
+        rm -f "$AWG_DIR"/*.conf "$AWG_DIR"/*.png "$AWG_DIR"/*.vpnuri 2>/dev/null
+        [[ -L "$AWG_DIR/clients" ]] \
+            || rm -f "$AWG_DIR"/clients/*.conf "$AWG_DIR"/clients/*.png "$AWG_DIR"/clients/*.vpnuri 2>/dev/null
         if compgen -G "$AWG_DIR/*.conf" >/dev/null || compgen -G "$AWG_DIR/*.png" >/dev/null \
             || compgen -G "$AWG_DIR/*.vpnuri" >/dev/null || compgen -G "$AWG_DIR/clients/*.conf" >/dev/null \
             || compgen -G "$AWG_DIR/clients/*.png" >/dev/null || compgen -G "$AWG_DIR/clients/*.vpnuri" >/dev/null; then
@@ -1220,6 +1228,10 @@ restore_backup() {
         # архив сервера без папки, восстановленный на установку с --clients-subdir,
         # кладёт клиентов в $AWG_DIR/clients, и ключ в init остаётся прежним.
         local _rsub _rcd="$AWG_DIR"
+        if [[ -L "$AWG_DIR/clients" ]]; then
+            log_error "$AWG_DIR/clients - символьная ссылка, а должна быть папкой: восстановление прервано (запуск отката), файлы по ссылке не трогаю."
+            return 1
+        fi
         _rsub=$(_init_clients_subdir "$CONFIG_FILE")
         [[ "$_rsub" == 1 ]] && _rcd="$AWG_DIR/clients"
         rm -f "$AWG_DIR"/*.conf "$AWG_DIR"/*.png "$AWG_DIR"/*.vpnuri \
