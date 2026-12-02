@@ -389,7 +389,7 @@ What the script does, step by step:
 6. Adds NAT for traffic leaving via `awg1`.
 
 <a id="foreign-nets"></a>
-**How to find addresses for `EXTRA_FOREIGN_NETS`.** The list works by address, not by domain, and every ISP has its own cache addresses, so you have to find yours. On AWG0 turn on byte accounting in conntrack, then start a YouTube video on the client and let it play for a minute. Replace `172.16.17.2` with the client's address from its config (`Address`):
+**How to find addresses for `EXTRA_FOREIGN_NETS`.** The list works by address, not by domain, and every ISP has its own cache addresses, so you have to find yours. Close YouTube on the client, turn on byte accounting in conntrack on AWG0 (it only sees new connections), then start a YouTube video on the client and let it play for a minute. Replace `172.16.17.2` with the client's address from its config (`Address`):
 
 ```bash
 apt install -y conntrack
