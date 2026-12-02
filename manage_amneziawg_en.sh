@@ -5248,13 +5248,13 @@ cd "$AWG_DIR" || die "Failed to change to $AWG_DIR"
 # commands that do not load the init themselves (rename, qr) would look for a
 # client without a .conf as if the server had no folder. A broken value is a
 # refusal, as in the installer: taking 0 would silently put files in the wrong
-# place, and restore would also rewrite the choice to 0. check names it and
-# goes on.
+# place, and restore would also rewrite the choice to 0. check and diagnose
+# name it and go on.
 CLIENTS_SUBDIR=$(_init_clients_subdir "$CONFIG_FILE")
 if [[ "$CLIENTS_SUBDIR" == bad ]]; then
     CLIENTS_SUBDIR=0
-    _cs_msg="CLIENTS_SUBDIR in $CONFIG_FILE is neither 0 nor 1: it is unclear which folder holds the client files. Fix the line to export CLIENTS_SUBDIR=1 (folder $AWG_DIR/clients) or export CLIENTS_SUBDIR=0 and try again."
-    if [[ "$COMMAND" == check || "$COMMAND" == status ]]; then
+    _cs_msg="The CLIENTS_SUBDIR line in $CONFIG_FILE is not parsed: it is unclear which folder holds the client files. The form is export CLIENTS_SUBDIR=1 (folder $AWG_DIR/clients) or export CLIENTS_SUBDIR=0, with no indent and no spaces. Fix the line and try again."
+    if [[ "$COMMAND" == check || "$COMMAND" == diagnose ]]; then
         log_warn "$_cs_msg"
     else
         die "$_cs_msg"

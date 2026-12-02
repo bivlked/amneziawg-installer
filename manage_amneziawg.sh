@@ -5177,12 +5177,12 @@ cd "$AWG_DIR" || die "Ошибка перехода в $AWG_DIR"
 # иначе папку клиента без .conf команды, которые сами init не грузят (rename,
 # qr), искали бы так, будто сервер без папки. Испорченное значение - отказ, как
 # у установщика: подставить 0 значило бы молча класть файлы не туда, а restore
-# ещё и переписал бы выбор на 0. check его называет и работает дальше.
+# ещё и переписал бы выбор на 0. check и diagnose его называют и работают дальше.
 CLIENTS_SUBDIR=$(_init_clients_subdir "$CONFIG_FILE")
 if [[ "$CLIENTS_SUBDIR" == bad ]]; then
     CLIENTS_SUBDIR=0
-    _cs_msg="CLIENTS_SUBDIR в $CONFIG_FILE не 0 и не 1: непонятно, в какой папке файлы клиентов. Исправьте строку на export CLIENTS_SUBDIR=1 (папка $AWG_DIR/clients) или export CLIENTS_SUBDIR=0 и повторите."
-    if [[ "$COMMAND" == check || "$COMMAND" == status ]]; then
+    _cs_msg="Строка CLIENTS_SUBDIR в $CONFIG_FILE не разобрана: непонятно, в какой папке файлы клиентов. Нужен вид export CLIENTS_SUBDIR=1 (папка $AWG_DIR/clients) или export CLIENTS_SUBDIR=0, без отступа и без пробелов. Исправьте строку и повторите."
+    if [[ "$COMMAND" == check || "$COMMAND" == diagnose ]]; then
         log_warn "$_cs_msg"
     else
         die "$_cs_msg"

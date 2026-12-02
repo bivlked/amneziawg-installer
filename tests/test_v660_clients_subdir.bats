@@ -875,8 +875,9 @@ _t_bad_key() {
     _only_in "$A/clients" alice
     # check names it and still runs
     _m "$s" check
-    [[ "$stderr" == *CLIENTS_SUBDIR*"0"*"1"* ]] || { echo "check: $stderr" >&2; return 1; }
-    [[ "$stderr" != *"Скрипт управления завершил работу с ошибкой"* ]]
+    [[ "$stderr" == *WARN*CLIENTS_SUBDIR*"$A/awgsetup_cfg.init"* ]] || { echo "check warn: $stderr" >&2; return 1; }
+    # the line after the key block: check went on to dispatch
+    [[ "$output$stderr" == *"'check'..."* ]] || { echo "check stopped at the key: $output $stderr" >&2; return 1; }
 }
 @test "a broken CLIENTS_SUBDIR value is a refusal for add and restore, check names it and goes on" { _both _t_bad_key; }
 
