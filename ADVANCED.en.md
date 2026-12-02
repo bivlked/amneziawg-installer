@@ -1124,6 +1124,7 @@ Options:
   --isolation=on|off    Isolate clients from each other (default on)
   --endpoint=ADDR       External server endpoint: FQDN, IPv4 or [IPv6] (NAT)
   --server-name=NAME    Server name shown in the Amnezia app on vpn:// import (default 'AWG Server')
+  --clients-subdir      Client files in /root/awg/clients instead of /root/awg itself (new installs only)
   --mobile              Mobile setup in one flag: preset mobile + port 443/udp (an explicit --port wins)
   --protocol=2.0|3.1    Protocol generation for a new install or for one that
                         started but has not reached step 6 (default 3.1).
@@ -1160,6 +1161,9 @@ Options:
                         the firewall, Fail2Ban and the optimization. Removing snapd
                         takes installed snaps and their data in /var/snap with it
 ```
+
+<a id="clients-subdir-adv"></a>
+**A folder for client files (`--clients-subdir`, since 6.6.0).** By default a client's `.conf`, `.png`, `.vpnuri` and `.vpnuri.png` sit straight in `/root/awg`, as before. With this flag a new install puts them into `/root/awg/clients` (the `CLIENTS_SUBDIR=1` key in `awgsetup_cfg.init`); client keys and expiry stamps stay in `keys/` and `expiry/`. The `manage` commands find a client in either folder and change its files where they are, and the paths in `--json` answers lead to where the files really are: a program on top of the installer should take the path from there rather than build it. On a server that already has clients the flag refuses: the installer does not move files, such a server is switched by a reinstall. Run `manage backup` and copy the archive off the server (`--uninstall` deletes `/root/awg/`), then `--uninstall`, an install with `--clients-subdir` and `manage restore` of that archive: restore puts the clients into the layout of the server it runs on. If the files of one client end up in both folders, `regen`, `modify`, `rename` and `backup` refuse until one copy is left, and `check` names such clients (in `--json`, the `clients.in_both_folders` field).
 
 > **Installing from Ansible or Puppet (`--no-reboot`).** With `--yes` the installer reboots the server twice by itself, and the automation tool loses its connection. With `--yes --no-reboot` it gets to the reboot, saves the step and exits with code 75. The automation tool then reboots the server itself (the `reboot` module in Ansible) and runs the same command again: the install continues from the saved step. Code 0 means the install is finished, 75 means reboot and run again, any other code is an error (1, or 2 for bad parameters). If the server is already running and the previous run did not finish, the installer does not continue it without `--force` and exits with code 1. An install takes two reboots.
 
@@ -1376,7 +1380,7 @@ Client keys are stored in `/root/awg/keys/` (permissions 600). Server keys are i
 The installer downloads `awg_common_en.sh` and `manage_amneziawg_en.sh` (the Russian installer: `awg_common.sh` and `manage_amneziawg.sh`) from URLs pinned to the specific version tag:
 
 ```
-https://raw.githubusercontent.com/bivlked/amneziawg-installer/v6.5.0/awg_common_en.sh
+https://raw.githubusercontent.com/bivlked/amneziawg-installer/v6.6.0/awg_common_en.sh
 ```
 
 This provides **supply chain pinning**: downloaded scripts match the installer version, even if `main` has already been updated.

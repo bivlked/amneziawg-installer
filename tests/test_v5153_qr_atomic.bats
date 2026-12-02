@@ -90,15 +90,16 @@ SHIM
 @test "C4: generate_qr uses a temp file and checks the mv (RU source)" {
     # Temp now comes from awg_mktemp (shared cleanup registry) instead of a
     # manual ${png_file}.tmp.$$; the atomic mv check is unchanged.
-    # Since #437 the client flavour awg_mktemp_client (keeps a directory ACL).
-    run grep -E 'tmp_png=\$\(awg_mktemp_client "\$AWG_DIR"\)' "$BATS_TEST_DIRNAME/../awg_common.sh"
+    # Since #437 the client flavour awg_mktemp_client (keeps a directory ACL),
+    # since 6.6.0 in the client's own folder (D#436).
+    run grep -E 'tmp_png=\$\(awg_mktemp_client "\$_cdir"\)' "$BATS_TEST_DIRNAME/../awg_common.sh"
     [ "$status" -eq 0 ]
     run grep -E 'if ! mv -f "\$tmp_png" "\$png_file"' "$BATS_TEST_DIRNAME/../awg_common.sh"
     [ "$status" -eq 0 ]
 }
 
 @test "C4: generate_qr uses a temp file and checks the mv (EN source)" {
-    run grep -E 'tmp_png=\$\(awg_mktemp_client "\$AWG_DIR"\)' "$BATS_TEST_DIRNAME/../awg_common_en.sh"
+    run grep -E 'tmp_png=\$\(awg_mktemp_client "\$_cdir"\)' "$BATS_TEST_DIRNAME/../awg_common_en.sh"
     [ "$status" -eq 0 ]
     run grep -E 'if ! mv -f "\$tmp_png" "\$png_file"' "$BATS_TEST_DIRNAME/../awg_common_en.sh"
     [ "$status" -eq 0 ]

@@ -50,21 +50,26 @@ extract_func() {
     [[ "$output" == *'LAST_BACKUP_PATH="$bf"'* ]]
 }
 
-@test "A1.1: RU uses compgen -G for glob pattern presence checks" {
+@test "A1.1: RU checks glob presence before copying (compgen -G or an existence test)" {
     local body
     body=$(extract_func "$MANAGE_RU" "_backup_configs_nolock")
-    # At least 3 compgen checks: *.conf, *.png/*.vpnuri, keys/*
+    # keys/* through compgen; client files of both folders (D#436) one by one,
+    # a pattern that matched nothing is skipped, never copied as a literal
     local count
     count=$(grep -c 'compgen -G' <<< "$body")
-    [ "$count" -ge 3 ]
+    [ "$count" -ge 1 ]
+    grep -qF '[[ -e "$_bf" || -L "$_bf" ]] || continue' <<< "$body"
 }
 
-@test "A1.1: EN uses compgen -G for glob pattern presence checks" {
+@test "A1.1: EN checks glob presence before copying (compgen -G or an existence test)" {
     local body
     body=$(extract_func "$MANAGE_EN" "_backup_configs_nolock")
+    # keys/* through compgen; client files of both folders (D#436) one by one,
+    # a pattern that matched nothing is skipped, never copied as a literal
     local count
     count=$(grep -c 'compgen -G' <<< "$body")
-    [ "$count" -ge 3 ]
+    [ "$count" -ge 1 ]
+    grep -qF '[[ -e "$_bf" || -L "$_bf" ]] || continue' <<< "$body"
 }
 
 @test "A1.1: RU removes silent '|| true' from critical paths" {

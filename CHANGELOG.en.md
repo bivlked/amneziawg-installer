@@ -12,6 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [6.6.0] - 2026-12-02
+
+**v6.6.0** - the installer flag `--clients-subdir` puts client files into a separate folder, `/root/awg/clients`.
+
+### Added
+
+- **A folder for client files: the installer flag `--clients-subdir` ([D#436](https://github.com/bivlked/amneziawg-installer/discussions/436), asked by @dima-bzz).** With it a new install puts a client's `.conf`, `.png`, `.vpnuri` and `.vpnuri.png` into `/root/awg/clients` instead of straight into `/root/awg`, next to the scripts, server keys and logs. Without the flag everything stays as before, and running servers do not change. The `manage` commands find a client in either folder and change its files where they are; the paths in `--json` answers lead to where the files really are. On a server that already has clients the flag refuses: the installer does not move files, such a server is switched by a reinstall: `manage backup`, a copy of the archive outside `/root/awg` (`--uninstall` deletes that folder), an install with the flag and `manage restore`. restore puts the clients into the layout of the server it runs on, and the backup archive keeps its old shape. If the files of one client end up in both folders, `regen`, `modify`, `rename` and `backup` refuse until one copy is left, and `check` names such clients, in `--json` in the `clients.in_both_folders` field. With a default ACL on `/root/awg` the folder gets the same ACL mask as the files since v6.4.1, so a user you gave access reads the files in it too. Scripts older than 6.6.0 cannot be used on a server with the folder: they do not know it.
+
 ### Documentation
 
 - **CASCADE: addresses can go through the foreign exit against the Russian list, new `EXTRA_FOREIGN_NETS` variable in `awg-routing.sh` (#440).** It pairs with `EXTRA_RU_NETS` for the opposite case: YouTube and Google caches sit inside Russian ISP networks, by address that is Russia, and without it they go direct from the entry. The addresses are loaded into a separate set, `extra_foreign`, and the marking rule for it sits above `RETURN` for the `ru` set, so it works at any prefix length, including when your network is wider than the list entry, and beats `EXTRA_RU_NETS`. A malformed entry gets its own `OK WITH A CAVEAT` line. Step 4 shows how to find the cache addresses with `conntrack`, and the YouTube troubleshooting item now points to the variable. To get it, replace `awg-routing.sh` with the version from the guide and fill in your parameters again; the installer does not need an update. The cascade removal section now splits `systemctl disable` into two commands: without an `awg-routing` unit the combined command failed and left the `awg1` tunnel up. Tested on a Debian 13 stand: the new script over the old one, a network wider than the `ru` entry, an address in both lists, malformed entries, repeated runs and removal.
@@ -2476,7 +2484,8 @@ Major security and reliability update after several consecutive code audits. The
 - Diagnostic report (`--diagnostic`).
 - Full uninstall (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.5.0...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.6.0...HEAD
+[6.6.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.5.0...v6.6.0
 [6.5.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...v6.5.0
 [6.4.1]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...v6.4.1
 [6.4.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.3.13...v6.4.0

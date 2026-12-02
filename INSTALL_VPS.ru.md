@@ -120,6 +120,8 @@ scp root@АДРЕС_СЕРВЕРА:/root/awg/my_iphone.png .
 scp root@АДРЕС_СЕРВЕРА:/root/awg/my_iphone.vpnuri.png .
 ```
 
+Если установка была с `--clients-subdir`, файлы лежат в `/root/awg/clients/`: `scp root@АДРЕС_СЕРВЕРА:/root/awg/clients/my_iphone.conf .` ([подробнее](ADVANCED.md#clients-subdir-adv)).
+
 Если SSH у вас на нестандартном порту, у `scp` это отдельный флаг и он с заглавной буквы:
 
 ```bash
