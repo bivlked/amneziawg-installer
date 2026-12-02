@@ -822,15 +822,17 @@ _restore_do_rollback() {
     # (issue #437): the snapshot is unpacked without ACLs, and under root's
     # umask 077 cp -a would give them an empty mask, taking away access granted
     # through an ACL.
-    local _rf _cf_bad=0 _rcd="$AWG_DIR"
+    local _rf _dst _cf_bad=0 _cd_ok=1 _rcd="$AWG_DIR"
     if [[ -d "$_rtd/clients" ]]; then
         # The snapshot was taken from this server before the restore, so its
         # client file layout is the one this server had (D#436).
         [[ "$(_init_clients_subdir "$_rtd/clients/awgsetup_cfg.init")" == 1 ]] && _rcd="$AWG_DIR/clients"
-        awg_client_dir_ensure "$_rcd" || _cf_bad=1
+        awg_client_dir_ensure "$_rcd" || { _cf_bad=1; _cd_ok=0; }
         for _rf in "$_rtd/clients/"*; do
             [[ -f "$_rf" ]] || continue
-            awg_copy_inherit "$_rf" "$(_restore_client_dest "$_rf" "$_rcd")" 2>/dev/null || _cf_bad=1
+            _dst=$(_restore_client_dest "$_rf" "$_rcd")
+            [[ $_cd_ok -eq 0 && "$_dst" == "$_rcd/"* && "$_rcd" != "$AWG_DIR" ]] && continue
+            awg_copy_inherit "$_rf" "$_dst" 2>/dev/null || _cf_bad=1
         done
         chmod 600 "$CONFIG_FILE" 2>/dev/null
     fi
@@ -1193,6 +1195,10 @@ restore_backup() {
         fi
     fi
 
+    if [[ -L "$AWG_DIR/clients" ]]; then
+        log_error "$AWG_DIR/clients is a symbolic link, not a folder: restore cancelled, the service was not stopped, no files were changed."
+        return 1
+    fi
     log "Backing up current config..."
     # --no-prune: the backup selected for restore ($bf) lives in the same
     # backups dir; pruning after the pre-restore snapshot could delete it.
@@ -1251,10 +1257,6 @@ restore_backup() {
         # install with --clients-subdir, puts the clients into $AWG_DIR/clients,
         # and the key in the init stays as it was.
         local _rsub _rcd="$AWG_DIR"
-        if [[ -L "$AWG_DIR/clients" ]]; then
-            log_error "$AWG_DIR/clients is a symbolic link, not a folder: restore aborted (triggering rollback), files behind the link are left alone."
-            return 1
-        fi
         _rsub=$(_init_clients_subdir "$CONFIG_FILE")
         [[ "$_rsub" == 1 ]] && _rcd="$AWG_DIR/clients"
         rm -f "$AWG_DIR"/*.conf "$AWG_DIR"/*.png "$AWG_DIR"/*.vpnuri \
@@ -3493,9 +3495,9 @@ show_client_qr() {
         return 1
     fi
     if [[ "$vpn" -eq 1 ]]; then
-        file="$(awg_client_dir "$name")/${name}.vpnuri"; flags=(-8); what="vpn:// link (Amnezia VPN app)"
+        file="$(awg_client_files_dir "$name")/${name}.vpnuri"; flags=(-8); what="vpn:// link (Amnezia VPN app)"
     else
-        file="$(awg_client_dir "$name")/${name}.conf"; what="config (AmneziaWG app)"
+        file="$(awg_client_files_dir "$name")/${name}.conf"; what="config (AmneziaWG app)"
     fi
     if [[ ! -s "$file" ]]; then
         _JSON_ERR="client file missing"
@@ -5042,7 +5044,7 @@ rename_client() {
         return 1
     fi
     local cdir d s
-    cdir=$(awg_client_dir "$old")
+    cdir=$(awg_client_files_dir "$old")
     pre=("$cdir/" "$cdir/" "$cdir/" "$cdir/" "$KEYS_DIR/" "$KEYS_DIR/" "$edir/")
     suf=(.conf .png .vpnuri .vpnuri.png .private .public "")
     for i in "${!pre[@]}"; do
@@ -5238,6 +5240,10 @@ fi
 check_dependencies || { _JSON_ERR="missing dependencies (diagnostics in stderr)"; exit 1; }
 cd "$AWG_DIR" || die "Failed to change to $AWG_DIR"
 
+# The client file layout key (D#436) is read once for every command: otherwise
+# commands that do not load the init themselves (rename, show, qr) would look
+# for a client without a .conf as if the server had no folder.
+CLIENTS_SUBDIR=$(_init_clients_subdir "$CONFIG_FILE")
 log "Running command '$COMMAND'..."
 _cmd_rc=0
 _br_refresh_helper || true

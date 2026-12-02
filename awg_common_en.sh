@@ -168,6 +168,20 @@ awg_client_dir() {
     fi
 }
 
+# awg_client_files_dir <name>: the folder that already holds any file of the
+# client ($AWG_DIR/clients before $AWG_DIR); with no files, as awg_client_dir.
+# For commands that work on what is on disk (rename, show, qr): a client
+# without a .conf may have its other files away from where the key points.
+awg_client_files_dir() {
+    if _awg_client_files_in "$AWG_DIR/clients" "$1"; then
+        printf '%s\n' "$AWG_DIR/clients"
+    elif _awg_client_files_in "$AWG_DIR" "$1"; then
+        printf '%s\n' "$AWG_DIR"
+    else
+        awg_client_dir "$1"
+    fi
+}
+
 # awg_client_in_both <name>: code 0 when the client has files both in $AWG_DIR
 # and in $AWG_DIR/clients.
 awg_client_in_both() {

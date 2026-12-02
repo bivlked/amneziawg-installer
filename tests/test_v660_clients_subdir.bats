@@ -535,7 +535,7 @@ _t_acl_folder() {
 }
 
 _t_link_refused() {
-    local s="$1" b
+    local s="$1" b nb
     _etc_layout; _sub
     mkdir "$TEST_DIR/elsewhere"
     ln -s "$TEST_DIR/elsewhere" "$A/clients"
@@ -550,10 +550,17 @@ _t_link_refused() {
     [ -n "$b" ]
     mv "$A/clients" "$TEST_DIR/real"
     printf 'keep' > "$TEST_DIR/elsewhere/dave.conf"
+    printf 'mine' > "$TEST_DIR/elsewhere/carol.conf"
+    chmod 644 "$TEST_DIR/elsewhere/dave.conf" "$TEST_DIR/elsewhere/carol.conf"
     ln -s "$TEST_DIR/elsewhere" "$A/clients"
+    nb=$(_nbackups)
     _m "$s" restore "$b"
     _fail
+    # refused before the snapshot and the service stop: no rollback writes through the link
+    [ "$(_nbackups)" -eq "$nb" ]
     [ "$(cat "$TEST_DIR/elsewhere/dave.conf")" = keep ]
+    [ "$(cat "$TEST_DIR/elsewhere/carol.conf")" = mine ]
+    [ "$(_mode "$TEST_DIR/elsewhere/carol.conf")" = 644 ]
 }
 @test "clients/ as a symlink is refused, nothing is written through it" { _both _t_link_refused; }
 
@@ -779,3 +786,28 @@ _t_backup_split_client() {
     [ "$(_nbackups)" -eq 0 ]
 }
 @test "backup refuses a client whose files are split between the two folders" { _both _t_backup_split_client; }
+
+_t_rename_no_conf() {
+    local s="$1" f
+    _etc_layout; _sub
+    _m "$s" add alice
+    _ok
+    # the .conf is lost, the rest of the set is in $AWG_DIR: rename takes those files along
+    rm -f "$A/clients/alice.conf"
+    for f in alice.png alice.vpnuri alice.vpnuri.png; do mv "$A/clients/$f" "$A/$f"; done
+    _m "$s" rename alice bob
+    _ok
+    for f in bob.png bob.vpnuri bob.vpnuri.png; do
+        [ -f "$A/$f" ] || { echo "$f missing" >&2; return 1; }
+    done
+    _nope 'compgen -G "$A/alice.*" >/dev/null || compgen -G "$A/clients/alice.*" >/dev/null'
+    # qr finds the surviving link where it is
+    _m "$s" qr bob --vpn
+    _ok
+    # with no files left the key decides, also for a command that does not load the init itself
+    rm -f "$A"/bob.*
+    _m "$s" qr bob
+    _fail
+    [[ "$stderr" == *"$A/clients/bob.conf"* ]]
+}
+@test "rename and qr of a client without its .conf work on the files where they are; without files the key decides" { _both _t_rename_no_conf; }

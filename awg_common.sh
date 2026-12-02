@@ -166,6 +166,20 @@ awg_client_dir() {
     fi
 }
 
+# awg_client_files_dir <имя>: папка, где уже лежат файлы клиента, любые
+# ($AWG_DIR/clients раньше $AWG_DIR); файлов нет - как awg_client_dir. Для
+# команд, которые работают с тем, что есть на диске (rename, show, qr): у
+# клиента без .conf остальные файлы могут лежать не там, куда указал бы ключ.
+awg_client_files_dir() {
+    if _awg_client_files_in "$AWG_DIR/clients" "$1"; then
+        printf '%s\n' "$AWG_DIR/clients"
+    elif _awg_client_files_in "$AWG_DIR" "$1"; then
+        printf '%s\n' "$AWG_DIR"
+    else
+        awg_client_dir "$1"
+    fi
+}
+
 # awg_client_in_both <имя>: код 0, если файлы клиента есть и в $AWG_DIR, и в
 # $AWG_DIR/clients.
 awg_client_in_both() {

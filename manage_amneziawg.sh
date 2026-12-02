@@ -809,15 +809,17 @@ _restore_do_rollback() {
     # Файлы клиентов и метки срока - через awg_copy_inherit, как в restore
     # (issue #437): снимок распакован без ACL, и под umask 077 у root cp -a
     # дал бы им пустую маску, то есть отнял бы доступ, выданный через ACL.
-    local _rf _cf_bad=0 _rcd="$AWG_DIR"
+    local _rf _dst _cf_bad=0 _cd_ok=1 _rcd="$AWG_DIR"
     if [[ -d "$_rtd/clients" ]]; then
         # Снимок снят с этого сервера до restore, поэтому раскладка файлов
         # клиентов в нём та, что была (D#436).
         [[ "$(_init_clients_subdir "$_rtd/clients/awgsetup_cfg.init")" == 1 ]] && _rcd="$AWG_DIR/clients"
-        awg_client_dir_ensure "$_rcd" || _cf_bad=1
+        awg_client_dir_ensure "$_rcd" || { _cf_bad=1; _cd_ok=0; }
         for _rf in "$_rtd/clients/"*; do
             [[ -f "$_rf" ]] || continue
-            awg_copy_inherit "$_rf" "$(_restore_client_dest "$_rf" "$_rcd")" 2>/dev/null || _cf_bad=1
+            _dst=$(_restore_client_dest "$_rf" "$_rcd")
+            [[ $_cd_ok -eq 0 && "$_dst" == "$_rcd/"* && "$_rcd" != "$AWG_DIR" ]] && continue
+            awg_copy_inherit "$_rf" "$_dst" 2>/dev/null || _cf_bad=1
         done
         chmod 600 "$CONFIG_FILE" 2>/dev/null
     fi
@@ -1172,6 +1174,10 @@ restore_backup() {
         fi
     fi
 
+    if [[ -L "$AWG_DIR/clients" ]]; then
+        log_error "$AWG_DIR/clients - символьная ссылка, а должна быть папкой: восстановление отменено, сервис не остановлен, файлы не менялись."
+        return 1
+    fi
     log "Создание бэкапа текущей..."
     # --no-prune: выбранный для восстановления $bf лежит в той же папке бэкапов;
     # prune после создания pre-restore снапшота мог бы удалить именно его.
@@ -1228,10 +1234,6 @@ restore_backup() {
         # архив сервера без папки, восстановленный на установку с --clients-subdir,
         # кладёт клиентов в $AWG_DIR/clients, и ключ в init остаётся прежним.
         local _rsub _rcd="$AWG_DIR"
-        if [[ -L "$AWG_DIR/clients" ]]; then
-            log_error "$AWG_DIR/clients - символьная ссылка, а должна быть папкой: восстановление прервано (запуск отката), файлы по ссылке не трогаю."
-            return 1
-        fi
         _rsub=$(_init_clients_subdir "$CONFIG_FILE")
         [[ "$_rsub" == 1 ]] && _rcd="$AWG_DIR/clients"
         rm -f "$AWG_DIR"/*.conf "$AWG_DIR"/*.png "$AWG_DIR"/*.vpnuri \
@@ -3441,9 +3443,9 @@ show_client_qr() {
         return 1
     fi
     if [[ "$vpn" -eq 1 ]]; then
-        file="$(awg_client_dir "$name")/${name}.vpnuri"; flags=(-8); what="ссылки vpn:// (приложение Amnezia VPN)"
+        file="$(awg_client_files_dir "$name")/${name}.vpnuri"; flags=(-8); what="ссылки vpn:// (приложение Amnezia VPN)"
     else
-        file="$(awg_client_dir "$name")/${name}.conf"; what="конфига (приложение AmneziaWG)"
+        file="$(awg_client_files_dir "$name")/${name}.conf"; what="конфига (приложение AmneziaWG)"
     fi
     if [[ ! -s "$file" ]]; then
         _JSON_ERR="нет файла клиента"
@@ -4974,7 +4976,7 @@ rename_client() {
         return 1
     fi
     local cdir d s
-    cdir=$(awg_client_dir "$old")
+    cdir=$(awg_client_files_dir "$old")
     pre=("$cdir/" "$cdir/" "$cdir/" "$cdir/" "$KEYS_DIR/" "$KEYS_DIR/" "$edir/")
     suf=(.conf .png .vpnuri .vpnuri.png .private .public "")
     for i in "${!pre[@]}"; do
@@ -5167,6 +5169,10 @@ fi
 check_dependencies || { _JSON_ERR="отсутствуют зависимости (диагностика в stderr)"; exit 1; }
 cd "$AWG_DIR" || die "Ошибка перехода в $AWG_DIR"
 
+# Ключ раскладки файлов клиентов (D#436) читается один раз для всех команд:
+# иначе папку клиента без .conf команды, которые сами init не грузят (rename,
+# show, qr), искали бы так, будто сервер без папки.
+CLIENTS_SUBDIR=$(_init_clients_subdir "$CONFIG_FILE")
 log "Запуск команды '$COMMAND'..."
 _cmd_rc=0
 _br_refresh_helper || true
