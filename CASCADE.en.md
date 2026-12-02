@@ -56,7 +56,7 @@ flowchart LR
 
 - **AWG0 (entry)** - the server clients connect to. It also decides where each flow goes. All cascade logic lives here.
 - **AWG1 (exit)** - a normal server abroad. AWG0 connects to it as a client (the `awg1` tunnel).
-- The list of Russian networks comes from the [ipdeny](https://www.ipdeny.com/ipblocks/) zone and is loaded into an `ipset`. Traffic to addresses in that list goes direct; the rest is marked and sent into the `awg1` tunnel.
+- The list of Russian networks comes from the [ipdeny](https://www.ipdeny.com/ipblocks/) zone and is loaded into an `ipset`. Traffic to addresses in that list goes direct; the rest is marked and sent into the `awg1` tunnel. Individual addresses can be turned around by hand: `EXTRA_RU_NETS` sends them direct, `EXTRA_FOREIGN_NETS` through the exit, even when they are in the list.
 
 Clients are added on AWG0 as usual (`manage add name`) - no special setup on the client side, the split is entirely on the server.
 
@@ -184,6 +184,10 @@ AWG_DIR="/root/awg"
 EXTRA_RU_NETS=""                        # your own addresses/networks to route through Russia (space
                                         # separated), e.g. "203.0.113.7 198.51.100.0/24". Useful for
                                         # .ru sites behind a foreign CDN: by address they look foreign
+EXTRA_FOREIGN_NETS=""                   # your own addresses/networks to route through the exit (space
+                                        # separated) even when they are in the RU list. Useful for YouTube
+                                        # and Google caches inside Russian ISP networks. An address in both
+                                        # lists goes abroad
 # =============================================
 
 RU_ZONE="$AWG_DIR/ru.zone"
@@ -280,6 +284,26 @@ set +f
 ipset swap ru_tmp ru
 ipset destroy ru_tmp
 
+# 2a) Your own addresses for the exit go into a separate set, also through a temp set. An exception
+#     inside ru (nomatch) does not do: it fails when your network is wider than the network in the
+#     list. The rule for this set sits above RETURN (step 5), so it beats ru at any prefix length.
+#     The set is created even when empty: the rule always refers to it.
+ipset create extra_foreign hash:net -exist
+ipset create extra_foreign_tmp hash:net -exist
+ipset flush extra_foreign_tmp
+foreign_total=0; foreign_bad=0
+set -f
+for net in $EXTRA_FOREIGN_NETS; do
+    foreign_total=$((foreign_total + 1))
+    ipset add extra_foreign_tmp "$net" -exist || {
+        echo "WARN: EXTRA_FOREIGN_NETS: did not add '$net' - expected an address or a CIDR network" >&2
+        foreign_bad=$((foreign_bad + 1))
+    }
+done
+set +f
+ipset swap extra_foreign_tmp extra_foreign
+ipset destroy extra_foreign_tmp
+
 # 3) Table + rule: marked traffic leaves via awg1 (by table number, no rt_tables needed).
 #    The unreachable route with a high metric is a fallback: restarting awg-quick@awg1 removes the route
 #    through awg1, and without the fallback marked traffic would take the main table and leave directly
@@ -316,9 +340,13 @@ fi
 
 # 5) Mark client-subnet traffic entering via awg0: RU networks go direct (RETURN), the rest is marked.
 #    -s CLIENT_SUBNET - so other traffic is not touched if you later add another subnet/peer.
-#    RETURN must precede MARK; -I ... 1 keeps it first, -C makes the step idempotent.
+#    RETURN must precede the general MARK; -I ... 1 puts it at the top, -C makes the step idempotent.
 iptables -t mangle -C PREROUTING -i awg0 -s "$CLIENT_SUBNET" -m set --match-set ru dst -j RETURN 2>/dev/null \
     || iptables -t mangle -I PREROUTING 1 -i awg0 -s "$CLIENT_SUBNET" -m set --match-set ru dst -j RETURN
+#    Your own addresses for the exit are marked even higher than RETURN: the mark is set before RETURN
+#    lets the packet out of the chain, so such an address leaves via awg1 even when it is in the ru set.
+iptables -t mangle -C PREROUTING -i awg0 -s "$CLIENT_SUBNET" -m set --match-set extra_foreign dst -j MARK --set-mark "$FWMARK" 2>/dev/null \
+    || iptables -t mangle -I PREROUTING 1 -i awg0 -s "$CLIENT_SUBNET" -m set --match-set extra_foreign dst -j MARK --set-mark "$FWMARK"
 iptables -t mangle -C PREROUTING -i awg0 -s "$CLIENT_SUBNET" -j MARK --set-mark "$FWMARK" 2>/dev/null \
     || iptables -t mangle -A PREROUTING -i awg0 -s "$CLIENT_SUBNET" -j MARK --set-mark "$FWMARK"
 
@@ -330,7 +358,11 @@ iptables -t nat -C POSTROUTING -s "$CLIENT_SUBNET" -o "$AWG1_IF" -j MASQUERADE 2
 # through the far leg, and a silent "OK" would send the investigation the wrong way.
 if [ "$extra_bad" -gt 0 ]; then
     echo "OK WITH A CAVEAT: cascade applied, but $extra_bad of $extra_total EXTRA_RU_NETS entries were not added - those addresses will go through the foreign leg" >&2
-else
+fi
+if [ "$foreign_bad" -gt 0 ]; then
+    echo "OK WITH A CAVEAT: cascade applied, but $foreign_bad of $foreign_total EXTRA_FOREIGN_NETS entries were not added - those addresses will follow the general list" >&2
+fi
+if [ $((extra_bad + foreign_bad)) -eq 0 ]; then
     echo "OK: cascade routing applied (WAN=$WAN_IF, gw=${WAN_GW:-on-link}, exit=$AWG1_IF, table=$TABLE_ID)"
 fi
 ```
@@ -338,6 +370,20 @@ fi
 Set your `CLIENT_SUBNET` and `AWG1_ENDPOINT` at the top, make the file executable, and run it. `CLIENT_SUBNET` is the network (ending in zero), not the server address: if `awg0.conf` has `Address = 172.16.17.1/24`, then `CLIENT_SUBNET="172.16.17.0/24"`. `AWG1_ENDPOINT` is the AWG1 public IP (from `Endpoint` in `awg1.conf`, without the port).
 
 `EXTRA_RU_NETS` is optional. It exists for individual addresses you want routed through the Russian leg against what the list says. The typical case is a site in the `.ru` zone sitting behind a foreign CDN: by destination address it looks foreign, so it leaves through the far leg. Keep such addresses here, because adding them to the live `ru` set by hand achieves nothing - the next run of the script rebuilds the set and wipes them.
+
+<a id="foreign-nets"></a>
+`EXTRA_FOREIGN_NETS` is the opposite case: addresses that should leave through the foreign exit even though they are in the Russian list. The typical example is YouTube. Part of the video is served by Google caches that sit right inside Russian ISP networks: by address that is Russia, so without this variable they go direct from AWG0. If an address is in both lists, `EXTRA_FOREIGN_NETS` wins. It works with IPv4 only, like the whole cascade.
+
+The list works by address, not by domain, and every ISP has its own cache addresses, so you have to find yours. On the client, play only a YouTube video and close the rest where you can, and on AWG0 see which addresses from the Russian list it is talking to right now. Replace `172.16.17.2` with the client's address from its config (`Address`):
+
+```bash
+apt install -y conntrack
+conntrack -L -s 172.16.17.2 2>/dev/null \
+  | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^dst=/) { sub("dst=", "", $i); print $i; break }}' | sort -u \
+  | while read -r ip; do ipset test ru "$ip" 2>/dev/null && echo "$ip"; done
+```
+
+The command prints only addresses from the `ru` set, that is, the ones going direct right now. If there are no Russian sites you know among them, those are the caches. Put them into `EXTRA_FOREIGN_NETS`, space separated, and run the script again: `systemctl restart awg-routing` or, without the unit from [step 5](#step5), `bash /root/awg/awg-routing.sh`. If over time the addresses change within one network, you can put in the whole network, for example `198.51.100.0/24`.
 
 ```bash
 chmod +x /root/awg/awg-routing.sh
@@ -348,10 +394,10 @@ What the script does, step by step:
 
 0. Takes a lock on `/root/awg/awg-routing.lock`. If the script is already running (for example the `awg-routing` unit is finishing its boot run), the second instance waits up to 5 minutes and runs afterwards instead of breaking halfway through.
 1. Downloads the list of Russian networks into a temp file and swaps the working file only on a successful download. Sources are tried in order: ipdeny (the current list), then the snapshot bundled in this repository (`cascade/ru.zone`) if ipdeny is unreachable, then whatever local list is already there. A failed download will not wipe the already-loaded list.
-2. Loads the networks into `ipset` through a temp set, adds your `EXTRA_RU_NETS` to the same set, and atomically swaps the working one (`ipset swap`) - with no window where the set is empty.
+2. Loads the networks into `ipset` through a temp set, adds your `EXTRA_RU_NETS` to the same set, and atomically swaps the working one (`ipset swap`) - with no window where the set is empty. Your `EXTRA_FOREIGN_NETS` are loaded the same way into a separate set, `extra_foreign`.
 3. Creates a routing table for marked traffic and an `ip rule` by mark. The table is addressed by number, so no `rt_tables` file is needed. The same table gets a fallback `unreachable` route: while `awg1` restarts, marked traffic is dropped instead of going out directly.
 4. Lays a route to AWG1 itself outside the tunnel, otherwise packets to it would loop. With `AWG1_SRC` set, it moves the tunnel to AWG1 onto that address (see [Own addresses for entry, exit and tunnel](#own-addresses)).
-5. Marks traffic: to Russian networks - direct (`RETURN`), the rest - marked to leave via `awg1`.
+5. Marks traffic: to your `EXTRA_FOREIGN_NETS` - marked first, to Russian networks - direct (`RETURN`), the rest - marked to leave via `awg1`.
 6. Adds NAT for traffic leaving via `awg1`.
 
 <a id="step5"></a>
@@ -415,9 +461,12 @@ ipset test ru 77.88.55.242
 
 # your own EXTRA_RU_NETS addresses are checked the same way, one by one
 ipset test ru 203.0.113.7
+
+# EXTRA_FOREIGN_NETS addresses live in their own set
+ipset test extra_foreign 198.51.100.7
 ```
 
-If instead of the entry count you see `ipset v7.17: The set with the given name does not exist`, the `ru` set is not in the kernel, and without it the split does not work. The command only tells you the set is missing right now, not why: it may have failed to appear because a run of the script was cut short, or it may never have been created because the `awg-routing` unit did not start after a reboot. A cut-short run costs more than it looks: the `ipset` block runs before the routing part, so in that run neither the table nor the marking nor the NAT were applied. `ip rule` and `ip route show table 100` can still look correct, because they persist in the kernel from an earlier successful run and say nothing about the current state. Check the unit (`systemctl status awg-routing`), run the script again, and read its output to the end. A successful run ends with `OK: cascade routing applied`. If some of your `EXTRA_RU_NETS` addresses were not accepted, the last line is `OK WITH A CAVEAT` and the count of rejected entries: the cascade is applied, but those particular addresses will go through the foreign leg.
+If instead of the entry count you see `ipset v7.17: The set with the given name does not exist`, the `ru` set is not in the kernel, and without it the split does not work. The command only tells you the set is missing right now, not why: it may have failed to appear because a run of the script was cut short, or it may never have been created because the `awg-routing` unit did not start after a reboot. A cut-short run costs more than it looks: the `ipset` block runs before the routing part, so in that run neither the table nor the marking nor the NAT were applied. `ip rule` and `ip route show table 100` can still look correct, because they persist in the kernel from an earlier successful run and say nothing about the current state. Check the unit (`systemctl status awg-routing`), run the script again, and read its output to the end. A successful run ends with `OK: cascade routing applied`. If some of your `EXTRA_RU_NETS` or `EXTRA_FOREIGN_NETS` addresses were not accepted, the output ends with an `OK WITH A CAVEAT` line and the count of rejected entries, one line per list. The cascade is applied, but rejected `EXTRA_RU_NETS` addresses will go through the foreign leg, and rejected `EXTRA_FOREIGN_NETS` addresses will follow the general list.
 
 Check that traffic splits correctly:
 
@@ -443,6 +492,8 @@ ping -c3 77.88.55.242             # a Russian address (Yandex)
 
 # on AWG0: the counters show the split itself
 iptables -t mangle -L PREROUTING -n -v
+# MARK   ... match-set extra_foreign dst MARK set 0x1   <- your EXTRA_FOREIGN_NETS (via awg1)
+#                                  if such an address is also in ru, RETURN below goes up too, but the mark is already set
 # RETURN ... match-set ru dst    <- packets to RU went up (direct)
 # MARK   ... MARK set 0x1        <- the rest went up (via awg1)
 ```
@@ -630,7 +681,7 @@ Checked on a stand with the 3.1 profile: the exit was reinstalled from scratch (
   - the table has `default dev awg1`: the route is fine, look for the cause with the counters from [Verification](#verify).
 - **The cascade does not work after a reboot.** Check autostart: `systemctl is-enabled awg-quick@awg1 awg-routing` (both `enabled`) and that the `awg-routing.service` unit ran after the reboot (`systemctl status awg-routing`).
 - **A specific Russian site still opens through the foreign exit.** It is most likely not hosted on a Russian IP (common for sites behind Cloudflare and foreign CDNs). The split is by destination IP, so such a site goes into the tunnel - this is expected.
-- **YouTube buffers and stalls, Google Play won't download apps, and Google services serve Russian results - even though your cascade exit is abroad.** Some of Google's and YouTube's nodes - their caches and CDN - sit on Russian IPs and land in the RU list. The split is by destination address, so a connection to such a node goes directly via the entry, and Google sees a Russian address. Changing DNS does not reliably help here: Google's networks are largely shared and announced from many places, and some addresses still count as Russian. To make Google and YouTube always go through the foreign exit you need an up-to-date list of their networks (not just AS15169 - GGC cache nodes often live in ISP networks): mark them before the RETURN rule, or drop them from the ru set - then they leave via the exit instead of going direct. The downside: all of Google then always goes through the exit.
+- **YouTube buffers and stalls, Google Play won't download apps, and Google services serve Russian results - even though your cascade exit is abroad.** Some of Google's and YouTube's nodes - their caches and CDN - sit on Russian IPs and land in the RU list. The split is by destination address, so a connection to such a node goes directly via the entry, and Google sees a Russian address. Changing DNS does not reliably help here: Google's networks are largely shared and announced from many places, and some addresses still count as Russian. To send such nodes through the foreign exit, put their addresses into `EXTRA_FOREIGN_NETS` (how to find them is in [step 4](#foreign-nets)) and run the script again. There is no ready-made list: GGC cache nodes live in ISP networks, not only in AS15169, and every ISP has its own. Dropping addresses from the `ru` set by hand is pointless, the next run of the script rebuilds it.
 - **A Russian site opens from a Russian address and still behaves as if you were on a VPN.** A site can learn your address from a script on the page rather than from the connection: the script asks a third-party IP lookup service. That service is almost certainly not in the `ru` set, so the request to it leaves through the foreign exit and the script reports AWG1's address to the site. The site then holds two different addresses, and the mismatch alone is a signal. Your home address is not exposed - both addresses are your own servers, unless the device's IPv6 is going around the tunnel (see [Limitations](#limits)). Adding lookup services to the `ru` set is an unreliable path: their addresses depend on the resolver and change on their own. The numbers are in [ADVANCED.en.md](ADVANCED.en.md#split-detect-adv).
 - **Upload is much slower than download.** If download is fine but upload drops to almost nothing, the cause is usually not MTU (it caps segments in both directions, so download would suffer too) and not the CPU (it would slow both directions at once). A healthy download proves that the entry server AWG0 can send to the client at full speed; the bottleneck is the AWG0 -> AWG1 leg that carries the upload outward (download does not use it). Candidates: the entry host shaping outbound traffic towards AWG1, poor peering to the exit network, or an inbound limit on AWG1 itself. Measure that leg directly. The installer does not put `iperf3` on the servers, so install it on both (`apt update && apt install -y iperf3`). The installer's UFW on AWG1 blocks the test port, so open it for AWG0 only: `ufw allow from <AWG0 IP> to any port 5201 proto tcp`. Run `iperf3 -s` on AWG1, and from AWG0 run `iperf3 -c <AWG1 IP>` (upload AWG0 -> AWG1) and `iperf3 -c <AWG1 IP> -R` (download). A low first number with a normal second confirms that the AWG0 -> AWG1 leg is the choke, not the servers themselves. When you are done, stop `iperf3 -s` and close the port: `ufw delete allow from <AWG0 IP> to any port 5201 proto tcp`.
 - **Video in the cascade freezes now and then for 10-60 seconds and recovers on its own, and SSH to AWG1 through the tunnel stalls at the same moments.** Most likely these are bursts of loss on the AWG1 -> AWG0 leg, not AmneziaWG and not QUIC: that was the case in the [D#415 investigation](https://github.com/bivlked/amneziawg-installer/discussions/415), where the freezes went away after the exit moved from Frankfurt to Helsinki. Short checks miss such bursts: `iperf3` and a three-probe `traceroute` only see constant limits. You need a long `mtr` from AWG1 to the public address of AWG0, outside the tunnel: `mtr -n -r -c 600 <AWG0 IP>` (10 minutes, `apt install mtr-tiny` if it is missing). Run it from the exit: the AWG1 -> AWG0 direction carries everything clients download, and its loss is not visible from AWG0. The route between the same pair of servers can change, so do not trust a single short measurement. Interface counters show the direction and size of the loss: take `ip -s link show awg0` on AWG1 and `ip -s link show awg1` on AWG0 before and after a burst, and compare the growth of sent packets (TX) on one side with the growth of received packets (RX) on the other. If the loss shows up outside the tunnel too, the problem is the path between the sites, and only another host or another exit location will help.
@@ -656,10 +707,12 @@ TABLE_ID=100
 FWMARK="0x1"
 
 systemctl disable --now awg-routing.timer 2>/dev/null
-systemctl disable --now awg-routing "awg-quick@$AWG1_IF"
+systemctl disable --now awg-routing 2>/dev/null
+systemctl disable --now "awg-quick@$AWG1_IF"
 rm -f /etc/systemd/system/awg-routing.service /etc/systemd/system/awg-routing.timer /etc/cron.d/awg-routing-refresh
 systemctl daemon-reload
 
+iptables -t mangle -D PREROUTING -i awg0 -s "$CLIENT_SUBNET" -m set --match-set extra_foreign dst -j MARK --set-mark "$FWMARK" 2>/dev/null
 iptables -t mangle -D PREROUTING -i awg0 -s "$CLIENT_SUBNET" -m set --match-set ru dst -j RETURN
 iptables -t mangle -D PREROUTING -i awg0 -s "$CLIENT_SUBNET" -j MARK --set-mark "$FWMARK"
 iptables -t nat -D POSTROUTING -s "$CLIENT_SUBNET" -o "$AWG1_IF" -j MASQUERADE
@@ -670,11 +723,13 @@ ip route del unreachable default metric 65535 table "$TABLE_ID" 2>/dev/null
 ip route del "$AWG1_ENDPOINT" 2>/dev/null
 ipset destroy ru_tmp 2>/dev/null
 ipset destroy ru
+ipset destroy extra_foreign_tmp 2>/dev/null
+ipset destroy extra_foreign 2>/dev/null
 
 rm -f "/etc/amnezia/amneziawg/$AWG1_IF.conf" /root/awg/awg-routing.sh /root/awg/ru.zone /root/awg/ru.zone.tmp /root/awg/awg-routing.lock
 ```
 
-The `iptables` rules go before `ipset destroy`: a set cannot be removed while a rule still refers to it. The `ru_tmp` line removes the temporary set in case the script was ever interrupted halfway. The timer and cron lines are harmless if you only used one of the two. If you added rules of your own on top of the script, for example for Google from [Troubleshooting](#trouble), remove those too.
+The `iptables` rules go before `ipset destroy`: a set cannot be removed while a rule still refers to it. The `ru_tmp` and `extra_foreign_tmp` lines remove the temporary sets in case the script was ever interrupted halfway. The `extra_foreign` lines are harmless if your script is older and you do not have that set. The timer and cron lines are harmless if you only used one of the two, and the `awg-routing` unit line if you never created the unit. If you added rules of your own on top of the script, for example for Google from [Troubleshooting](#trouble), remove those too.
 
 On AWG1, remove the client you issued for AWG0:
 

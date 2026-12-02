@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Documentation
+
+- **CASCADE: addresses can go through the foreign exit against the Russian list, new `EXTRA_FOREIGN_NETS` variable in `awg-routing.sh` (#440).** It pairs with `EXTRA_RU_NETS` for the opposite case: YouTube and Google caches sit inside Russian ISP networks, by address that is Russia, and without it they go direct from the entry. The addresses are loaded into a separate set, `extra_foreign`, and the marking rule for it sits above `RETURN` for the `ru` set, so it works at any prefix length, including when your network is wider than the list entry, and beats `EXTRA_RU_NETS`. A malformed entry gets its own `OK WITH A CAVEAT` line. Step 4 shows how to find the cache addresses with `conntrack`, and the YouTube troubleshooting item now points to the variable. To get it, replace `awg-routing.sh` with the version from the guide and fill in your parameters again; the installer does not need an update. The cascade removal section now splits `systemctl disable` into two commands: without an `awg-routing` unit the combined command failed and left the `awg1` tunnel up. Tested on a Debian 13 stand: the new script over the old one, a network wider than the `ru` entry, an address in both lists, malformed entries, repeated runs and removal.
+
 ## [6.5.0] - 2026-12-01
 
 **v6.5.0** - `manage rename` renames a client without new keys; `check --json` reports the entry and exit addresses.
