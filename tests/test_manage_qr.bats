@@ -179,6 +179,9 @@ _size_driver() { # manage, "rows cols" or empty (no terminal)
         echo "_qr_term_size() { [[ -n \"$2\" ]] && echo \"$2\"; }"
         _fn "$1" validate_client_name
         _fn "$1" show_client_qr
+        # the client folder resolver of the matching library (D#436)
+        _fn "$(sed 's/manage_amneziawg/awg_common/' <<< "$1")" _awg_client_files_in
+        _fn "$(sed 's/manage_amneziawg/awg_common/' <<< "$1")" awg_client_dir
         echo 'show_client_qr my_phone 0'
     } > "$T/size.sh"
 }

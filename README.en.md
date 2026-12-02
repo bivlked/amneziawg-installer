@@ -456,6 +456,8 @@ Expected: `Signature and comment signature verified`, and on the next line `Trus
 | `.vpnuri` | `/root/awg/name.vpnuri` | `vpn://` URI for Amnezia Client |
 | `.vpnuri.png` | `/root/awg/name.vpnuri.png` | QR code of the `vpn://` link for the Amnezia VPN app |
 
+If the server was installed with `--clients-subdir` (since 6.6.0), these files are in `/root/awg/clients/`, and the commands below need that path. Details in [ADVANCED.en.md](ADVANCED.en.md#clients-subdir-adv).
+
 **Download config to your computer:**
 
 ```bash

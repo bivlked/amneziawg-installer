@@ -87,7 +87,7 @@ AWG2_PIN_TAG="v3.1.20261113-02"
 AWG2_PIN_COMMIT="63ed35de3d3f135b17e8eae0b84949e7700303be"
 
 # CLI flags
-UNINSTALL=0; HELP=0; HELP_EXIT_RC=0; NO_REBOOT=0; DIAGNOSTIC=0; VERBOSE=0; NO_COLOR=0; AUTO_YES=0; NO_TWEAKS=0; NO_CPS=0; NO_PSK=0; NO_PREBUILT=0; CLIENT_IPV6_DIRECT=0; KEEP_PACKAGES=""
+UNINSTALL=0; HELP=0; HELP_EXIT_RC=0; NO_REBOOT=0; DIAGNOSTIC=0; VERBOSE=0; NO_COLOR=0; AUTO_YES=0; NO_TWEAKS=0; NO_CPS=0; NO_PSK=0; NO_PREBUILT=0; CLIENT_IPV6_DIRECT=0; KEEP_PACKAGES=""; CLIENTS_SUBDIR=0
 FORCE_REINSTALL=0
 REPAIR_MODULE=0
 IPOPTS_GUARD=0
@@ -96,7 +96,7 @@ _AWG_KMOD_T1=0
 AWG_ENSURE_HELPER=/usr/local/sbin/amneziawg-ensure-module
 _APT_UPDATED=0
 CLI_PORT=""; CLI_SUBNET=""; CLI_DISABLE_IPV6="default"; CLI_SSH_PORT=""; CLI_SSH_PORT_SET=0
-CLI_ROUTING_MODE="default"; CLI_CUSTOM_ROUTES=""; CLI_ENDPOINT=""; CLI_NO_TWEAKS=0; CLI_NO_CPS=0; CLI_NO_PSK=0; CLI_EXIT_IP=""; CLI_EXIT_IP_SET=0; CLI_NO_PREBUILT=0; CLI_CLIENT_IPV6_DIRECT=0; CLI_KEEP_PACKAGES=0
+CLI_ROUTING_MODE="default"; CLI_CUSTOM_ROUTES=""; CLI_ENDPOINT=""; CLI_NO_TWEAKS=0; CLI_NO_CPS=0; CLI_NO_PSK=0; CLI_EXIT_IP=""; CLI_EXIT_IP_SET=0; CLI_NO_PREBUILT=0; CLI_CLIENT_IPV6_DIRECT=0; CLI_KEEP_PACKAGES=0; CLI_CLIENTS_SUBDIR=0
 CLI_ALLOW_IPV6_TUNNEL=0
 CLI_I1=""; CLI_I1_SET=0
 # A pinned I1 comes only from the init file, not from the calling shell.
@@ -351,6 +351,7 @@ while [[ $# -gt 0 ]]; do
         --no-psk)        NO_PSK=1; CLI_NO_PSK=1 ;;
         --no-prebuilt)   NO_PREBUILT=1; CLI_NO_PREBUILT=1 ;;
         --client-ipv6-direct) CLI_CLIENT_IPV6_DIRECT=1 ;;
+        --clients-subdir) CLI_CLIENTS_SUBDIR=1 ;;
         --keep-packages) KEEP_PACKAGES=1; CLI_KEEP_PACKAGES=1 ;;
         --force|-f)      FORCE_REINSTALL=1 ;;
         --repair-module) REPAIR_MODULE=1 ;;
@@ -787,6 +788,8 @@ Options:
                         the address has to be on an interface, off removes it
   --server-name=NAME    Server name shown in the Amnezia app on vpn:// import
                         (default 'AWG Server'; no quotes or control characters)
+  --clients-subdir      Client files (.conf, .png, .vpnuri) go to /root/awg/clients
+                        instead of /root/awg itself. New installs only
   --mobile              Mobile setup in one flag: --preset=mobile + port 443/udp
                         (mobile carriers often kill non-standard UDP ports).
                         An explicit --port=N wins over port 443
@@ -1950,7 +1953,8 @@ _awg_install_state() {
     esac
     for f in "$SERVER_CONF_FILE" "$SERVER_CONF_FILE".bak-* \
              "$AWG_DIR/server_private.key" "$AWG_DIR/server_public.key" "$AWG_DIR/server_hpk.key" \
-             "$AWG_DIR"/*.conf "$AWG_DIR"/*.png "$AWG_DIR"/*.vpnuri; do
+             "$AWG_DIR"/*.conf "$AWG_DIR"/*.png "$AWG_DIR"/*.vpnuri \
+             "$AWG_DIR"/clients/*.conf "$AWG_DIR"/clients/*.png "$AWG_DIR"/clients/*.vpnuri; do
         if [[ -e "$f" || -L "$f" ]]; then trace=1; break; fi
     done
     # An empty $KEYS_DIR is not a trace: step 6 creates it before any key.
@@ -2634,7 +2638,7 @@ safe_load_config() {
                 DISABLE_IPV6|ALLOWED_IPS_MODE|ALLOWED_IPS|AWG_ENDPOINT|AWG_MTU|\
                 AWG_Jc|AWG_Jmin|AWG_Jmax|AWG_S1|AWG_S2|AWG_S3|AWG_S4|\
                 AWG_H1|AWG_H2|AWG_H3|AWG_H4|AWG_I1|AWG_I1_PIN|AWG_I2|AWG_I3|AWG_I4|AWG_I5|AWG_PRESET|NO_TWEAKS|NO_CPS|NO_PSK|AWG_EXIT_IP|NO_PREBUILT|KEEP_PACKAGES|\
-                AWG_APPLY_MODE|ALLOW_IPV6_TUNNEL|IPV6_SUBNET|SERVER_HAS_NATIVE_IPV6|PREV_AWG_PORT|CLIENT_ISOLATION|CLIENT_ISOLATION_NET|AWG_PROTOCOL|AWG_CPA|AWG_SERVER_NAME|CLIENT_DNS|CLIENT_IPV6_DIRECT|\
+                AWG_APPLY_MODE|ALLOW_IPV6_TUNNEL|IPV6_SUBNET|SERVER_HAS_NATIVE_IPV6|PREV_AWG_PORT|CLIENT_ISOLATION|CLIENT_ISOLATION_NET|AWG_PROTOCOL|AWG_CPA|AWG_SERVER_NAME|CLIENT_DNS|CLIENT_IPV6_DIRECT|CLIENTS_SUBDIR|\
                 AWG_PROTOCOL_SOURCE|AWG_PROTOCOL_FALLBACK)
                     export "$key=$value"
                     ;;
@@ -3147,6 +3151,9 @@ _check_loaded_library() {
         awg_client_dns >/dev/null || die "CLIENT_DNS in $CONFIG_FILE is invalid ('${CLIENT_DNS:-}'). Fix the value (IPs separated by commas) or delete the line and run the installer again."
     elif [[ -n "${CLIENT_DNS:-}" ]]; then
         die "CLIENT_DNS is set in $CONFIG_FILE, but the loaded $COMMON_SCRIPT_PATH (version ${AWG_COMMON_VERSION:-unknown}) does not support it. Delete the CLIENT_DNS line and run the installer again; a client's DNS can be changed later with manage_amneziawg.sh modify <name> DNS ..."
+    fi
+    if [[ "${CLIENTS_SUBDIR:-0}" == 1 ]] && ! declare -F awg_client_dir >/dev/null; then
+        die "Install with --clients-subdir, but the loaded $COMMON_SCRIPT_PATH (version ${AWG_COMMON_VERSION:-unknown}) does not support the client folder. Run the latest installer again."
     fi
 }
 
@@ -4452,6 +4459,28 @@ configure_client_ipv6_direct() {
     fi
 }
 
+# configure_clients_subdir : the CLIENTS_SUBDIR key (flag --clients-subdir, D#436) -
+# client files in $AWG_DIR/clients instead of $AWG_DIR itself. The flag turns it
+# on, the saved value holds between runs. The value from the file is checked
+# BEFORE the flag, as with CLIENT_IPV6_DIRECT. New installs only: on a server that
+# already has clients only new ones would get the folder, and there is
+# deliberately no move - such a server is switched by a reinstall (backup,
+# install with the flag, restore).
+configure_clients_subdir() {
+    case "${CLIENTS_SUBDIR:-0}" in
+        0|1) ;;
+        *) die "CLIENTS_SUBDIR='$CLIENTS_SUBDIR' in $CONFIG_FILE is not valid (allowed: 0 or 1)." ;;
+    esac
+    if [[ "${CLI_CLIENTS_SUBDIR:-0}" -eq 1 && "${CLIENTS_SUBDIR:-0}" -ne 1 ]]; then
+        if compgen -G "$AWG_DIR/*.conf" > /dev/null; then
+            die "--clients-subdir works on a new install only: $AWG_DIR already has client files (*.conf), and the installer does not move them. To switch this server to the folder: sudo bash $MANAGE_SCRIPT_PATH backup, removal (--uninstall), install with --clients-subdir, then restore that backup."
+        fi
+        CLIENTS_SUBDIR=1
+    fi
+    [[ "${CLIENTS_SUBDIR:-0}" -eq 1 ]] || CLIENTS_SUBDIR=0
+    return 0
+}
+
 # Consent for removing system packages (issue #213). Asked at STEP 0, where the other
 # questions already live: everything after that should run without a human present.
 # The answer is stored in awgsetup_cfg.init so a repeated or resumed run does not ask
@@ -5168,6 +5197,7 @@ secure_files() {
         return 0
     }
     _sf_mode 700 "$AWG_DIR"
+    [[ -d "$AWG_DIR/clients" && ! -L "$AWG_DIR/clients" ]] && _sf_mode 700 "$AWG_DIR/clients"
     chmod 700 /etc/amnezia 2>/dev/null
     chmod 700 /etc/amnezia/amneziawg 2>/dev/null
     chmod 600 /etc/amnezia/amneziawg/*.conf 2>/dev/null
@@ -6240,6 +6270,8 @@ export AWG_EXIT_IP='${AWG_EXIT_IP:-}'
 export NO_PREBUILT=${NO_PREBUILT:-0}
 # Client devices' IPv6 directly, around the tunnel (mode 2 only). 0 - through the tunnel.
 export CLIENT_IPV6_DIRECT=${CLIENT_IPV6_DIRECT:-0}
+# Client files in $AWG_DIR/clients (--clients-subdir). 0 - straight in $AWG_DIR.
+export CLIENTS_SUBDIR=${CLIENTS_SUBDIR:-0}
 # DNS for NEW clients (IPs separated by commas). Empty means 1.1.1.1, 1.0.0.1.
 export CLIENT_DNS='${CLIENT_DNS:-}'
 export AWG_APPLY_MODE='${AWG_APPLY_MODE:-syncconf}'
@@ -6720,6 +6752,7 @@ initialize_setup() {
         NO_PREBUILT=1
     fi
     configure_client_ipv6_direct
+    configure_clients_subdir
     # CLIENT_DNS is written to init in single quotes: a character outside the IP
     # address set would break the file. The shape is checked here too; awg_client_dns
     # does the full check at step 6.
@@ -10093,8 +10126,10 @@ step6_generate_configs() {
     # Set file permissions
     secure_files
 
-    log "Configuration files in $AWG_DIR:"
-    ls -la "$AWG_DIR"/*.conf "$AWG_DIR"/*.png 2>/dev/null | while IFS= read -r line; do
+    local _cl_dir="$AWG_DIR"
+    [[ "${CLIENTS_SUBDIR:-0}" == 1 ]] && _cl_dir="$AWG_DIR/clients"
+    log "Configuration files in $_cl_dir:"
+    ls -la "$_cl_dir"/*.conf "$_cl_dir"/*.png 2>/dev/null | while IFS= read -r line; do
         log "  $line"
     done
 
@@ -10188,12 +10223,14 @@ step99_finish() {
     log "AmneziaWG ${AWG_PROTOCOL:-2.0} installation and configuration COMPLETED SUCCESSFULLY!"
     log "Protocol generation: $(_awg_generation_summary)"
     log "VPN port: ${AWG_PORT}/udp (to change it: sudo bash $MANAGE_SCRIPT_PATH port <number>)"
+    local _fin_cl_dir="$AWG_DIR"
+    [[ "${CLIENTS_SUBDIR:-0}" == 1 ]] && _fin_cl_dir="$AWG_DIR/clients"
     log " "
     log "CLIENT FILES:"
-    log "  Configs (.conf) and QR codes (.png) in: $AWG_DIR"
+    log "  Configs (.conf) and QR codes (.png) in: $_fin_cl_dir"
     log "  Copy them securely."
     log "  Example (on your PC):"
-    log "    scp root@<SERVER_IP>:$AWG_DIR/*.conf ./"
+    log "    scp root@<SERVER_IP>:$_fin_cl_dir/*.conf ./"
     log " "
     log "USEFUL COMMANDS:"
     log "  sudo bash $MANAGE_SCRIPT_PATH help   # Client management"

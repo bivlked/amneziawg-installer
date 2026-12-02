@@ -412,10 +412,11 @@ validate_client_name() {
 # .conf и пересобирает их best-effort: несобранный файл даёт null, а не путь к
 # старой копии; гарантий свежести при параллельной операции контракт не даёт.
 _regen_json_entry() {
-    local name="$1" _jqr="null" _juri="null"
-    [[ -f "$AWG_DIR/${name}.png" ]] && _jqr="\"$(json_escape "$AWG_DIR/${name}.png")\""
-    [[ -f "$AWG_DIR/${name}.vpnuri" ]] && _juri="\"$(json_escape "$AWG_DIR/${name}.vpnuri")\""
-    printf '%s' "{\"name\":\"$(json_escape "$name")\",\"status\":\"regenerated\",\"conf\":\"$(json_escape "$AWG_DIR/${name}.conf")\",\"qr\":$_jqr,\"vpnuri\":$_juri}"
+    local name="$1" _jqr="null" _juri="null" _cd
+    _cd=$(awg_client_dir "$name")
+    [[ -f "$_cd/${name}.png" ]] && _jqr="\"$(json_escape "$_cd/${name}.png")\""
+    [[ -f "$_cd/${name}.vpnuri" ]] && _juri="\"$(json_escape "$_cd/${name}.vpnuri")\""
+    printf '%s' "{\"name\":\"$(json_escape "$name")\",\"status\":\"regenerated\",\"conf\":\"$(json_escape "$_cd/${name}.conf")\",\"qr\":$_jqr,\"vpnuri\":$_juri}"
 }
 
 # ==============================================================================
@@ -492,6 +493,28 @@ check_dependencies() {
 # Резервное копирование
 # ==============================================================================
 
+# _init_clients_subdir <init>: 1, если в init записано CLIENTS_SUBDIR=1, иначе 0.
+# Файл читается в подоболочке тем же разбором, что у всех команд, и ключ из
+# окружения в ответ не попадает.
+_init_clients_subdir() {
+    (unset CLIENTS_SUBDIR; safe_load_config "$1" >/dev/null 2>&1; [[ "${CLIENTS_SUBDIR:-0}" == 1 ]] && echo 1 || echo 0)
+}
+
+# _restore_client_dest <файл из clients/ архива> <папка клиентов>: куда его
+# вернуть. Файлы клиентов - в папку клиентов, остальное (awgsetup_cfg.init) - в
+# $AWG_DIR, как до 6.6.0.
+_restore_client_dest() {
+    # Серверный конфиг рядом с клиентами (--server-conf внутри $AWG_DIR) - на прежнее место.
+    if [[ "$SERVER_CONF_FILE" == "$AWG_DIR/${1##*/}" ]]; then
+        printf '%s\n' "$AWG_DIR/${1##*/}"
+        return 0
+    fi
+    case "${1##*/}" in
+        *.conf|*.png|*.vpnuri) printf '%s\n' "$2/${1##*/}" ;;
+        *) printf '%s\n' "$AWG_DIR/${1##*/}" ;;
+    esac
+}
+
 # Внутренняя функция: выполняет бэкап без захвата блокировки.
 # Вызывается только из контекста, где .awg_backup.lock уже удерживается.
 #
@@ -567,24 +590,32 @@ _backup_configs_nolock() {
             return 1
         fi
     fi
-    # Клиентские *.conf (critical если существуют)
-    if compgen -G "$AWG_DIR/*.conf" > /dev/null; then
-        if ! cp -a "$AWG_DIR"/*.conf "$td/clients/"; then
-            log_error "Не удалось сохранить клиентские *.conf в бэкап."
-            rm -rf "$td"
-            return 1
-        fi
-    fi
-    # QR-коды *.png (optional — перегенерируются из conf)
-    if compgen -G "$AWG_DIR/*.png" > /dev/null; then
-        cp -a "$AWG_DIR"/*.png "$td/clients/" 2>/dev/null || \
-            log_warn "Не удалось сохранить клиентские *.png (некритично)."
-    fi
-    # vpn:// URI (optional — перегенерируются)
-    if compgen -G "$AWG_DIR/*.vpnuri" > /dev/null; then
-        cp -a "$AWG_DIR"/*.vpnuri "$td/clients/" 2>/dev/null || \
-            log_warn "Не удалось сохранить клиентские *.vpnuri (некритично)."
-    fi
+    # Файлы клиентов (*.conf - обязательно, *.png и *.vpnuri - по возможности,
+    # их перевыпускают из конфигов) из $AWG_DIR и из $AWG_DIR/clients (D#436) в
+    # один раздел clients/ архива, как до 6.6.0. Одно имя файла в обеих папках -
+    # отказ: вторая копия молча затёрла бы первую.
+    local _bd _bf _bn
+    for _bd in "$AWG_DIR" "$AWG_DIR/clients"; do
+        for _bf in "$_bd"/*.conf "$_bd"/*.png "$_bd"/*.vpnuri; do
+            [[ -e "$_bf" || -L "$_bf" ]] || continue
+            _bn="${_bf##*/}"
+            if [[ -e "$td/clients/$_bn" || -L "$td/clients/$_bn" ]]; then
+                log_error "Файл $_bn есть и в $AWG_DIR, и в $AWG_DIR/clients - бэкап не создан. Оставьте одну копию и повторите."
+                rm -rf "$td"
+                return 1
+            fi
+            if [[ "$_bn" == *.conf ]]; then
+                if ! cp -a "$_bf" "$td/clients/"; then
+                    log_error "Не удалось сохранить клиентские *.conf в бэкап."
+                    rm -rf "$td"
+                    return 1
+                fi
+            else
+                cp -a "$_bf" "$td/clients/" 2>/dev/null || \
+                    log_warn "Не удалось сохранить $_bf (некритично)."
+            fi
+        done
+    done
 
     # Ключи клиентов (critical если существуют)
     if compgen -G "$KEYS_DIR/*" > /dev/null; then
@@ -747,9 +778,11 @@ _restore_do_rollback() {
     # Сбой копирования после удаления называется вслух: иначе откат молча
     # оставил бы пустой набор при rolled_back=true.
     if [[ -d "$_rtd/clients" ]]; then
-        rm -f "$AWG_DIR"/*.conf "$AWG_DIR"/*.png "$AWG_DIR"/*.vpnuri 2>/dev/null
+        rm -f "$AWG_DIR"/*.conf "$AWG_DIR"/*.png "$AWG_DIR"/*.vpnuri \
+            "$AWG_DIR"/clients/*.conf "$AWG_DIR"/clients/*.png "$AWG_DIR"/clients/*.vpnuri 2>/dev/null
         if compgen -G "$AWG_DIR/*.conf" >/dev/null || compgen -G "$AWG_DIR/*.png" >/dev/null \
-            || compgen -G "$AWG_DIR/*.vpnuri" >/dev/null; then
+            || compgen -G "$AWG_DIR/*.vpnuri" >/dev/null || compgen -G "$AWG_DIR/clients/*.conf" >/dev/null \
+            || compgen -G "$AWG_DIR/clients/*.png" >/dev/null || compgen -G "$AWG_DIR/clients/*.vpnuri" >/dev/null; then
             log_error "Откат: не удалось убрать клиентские файлы из архива в $AWG_DIR - рядом с файлами из снимка остались лишние."
             _inc=1
         fi
@@ -768,11 +801,15 @@ _restore_do_rollback() {
     # Файлы клиентов и метки срока - через awg_copy_inherit, как в restore
     # (issue #437): снимок распакован без ACL, и под umask 077 у root cp -a
     # дал бы им пустую маску, то есть отнял бы доступ, выданный через ACL.
-    local _rf _cf_bad=0
+    local _rf _cf_bad=0 _rcd="$AWG_DIR"
     if [[ -d "$_rtd/clients" ]]; then
+        # Снимок снят с этого сервера до restore, поэтому раскладка файлов
+        # клиентов в нём та, что была (D#436).
+        [[ "$(_init_clients_subdir "$_rtd/clients/awgsetup_cfg.init")" == 1 ]] && _rcd="$AWG_DIR/clients"
+        awg_client_dir_ensure "$_rcd" || _cf_bad=1
         for _rf in "$_rtd/clients/"*; do
             [[ -f "$_rf" ]] || continue
-            awg_copy_inherit "$_rf" "$AWG_DIR/${_rf##*/}" 2>/dev/null || _cf_bad=1
+            awg_copy_inherit "$_rf" "$(_restore_client_dest "$_rf" "$_rcd")" 2>/dev/null || _cf_bad=1
         done
         chmod 600 "$CONFIG_FILE" 2>/dev/null
     fi
@@ -1179,23 +1216,40 @@ restore_backup() {
         # нет в бэкапе (иначе клиент, удалённый после снятия бэкапа, остаётся
         # orphan .conf/.png/.vpnuri). Scope строго managed client-globs - НЕ
         # трогаю скрипты, server-ключи, backups/, логи, .lock, awgsetup_cfg.init.
-        rm -f "$AWG_DIR"/*.conf "$AWG_DIR"/*.png "$AWG_DIR"/*.vpnuri 2>/dev/null || true
+        # Раскладка файлов клиентов - свойство этого сервера, а не архива (D#436):
+        # архив сервера без папки, восстановленный на установку с --clients-subdir,
+        # кладёт клиентов в $AWG_DIR/clients, и ключ в init остаётся прежним.
+        local _rsub _rcd="$AWG_DIR"
+        _rsub=$(_init_clients_subdir "$CONFIG_FILE")
+        [[ "$_rsub" == 1 ]] && _rcd="$AWG_DIR/clients"
+        rm -f "$AWG_DIR"/*.conf "$AWG_DIR"/*.png "$AWG_DIR"/*.vpnuri \
+            "$AWG_DIR"/clients/*.conf "$AWG_DIR"/clients/*.png "$AWG_DIR"/clients/*.vpnuri 2>/dev/null || true
         # Пустой clients/ - валидный случай (сервер без клиентских конфигов):
         # prune выше уже дал чистую замену, copy просто пропускаем (без compgen
         # голый glob "$td/clients/"* остался бы литералом и уронил cp -> откат).
         if compgen -G "$td/clients/*" > /dev/null; then
             # Копия через awg_copy_inherit, а не cp -a с chmod 600 после: так
             # файлы получают default ACL каталога, если он есть (issue #437).
+            if ! awg_client_dir_ensure "$_rcd"; then
+                log_error "Не удалось подготовить папку $_rcd - восстановление прервано (запуск отката)."
+                return 1
+            fi
             local _rf
             for _rf in "$td/clients/"*; do
                 [[ -f "$_rf" ]] || continue
-                if ! awg_copy_inherit "$_rf" "$AWG_DIR/${_rf##*/}"; then
+                if ! awg_copy_inherit "$_rf" "$(_restore_client_dest "$_rf" "$_rcd")"; then
                     log_error "Ошибка копирования ${_rf##*/} из clients - восстановление прервано (запуск отката)."
                     return 1
                 fi
             done
+            if [[ "$_rsub" == 1 ]] || grep -qE '^(export[[:space:]]+)?CLIENTS_SUBDIR=' "$CONFIG_FILE" 2>/dev/null; then
+                if ! _txn_set_init_key CLIENTS_SUBDIR "$_rsub"; then
+                    log_error "Не удалось сохранить CLIENTS_SUBDIR=$_rsub в $CONFIG_FILE - восстановление прервано (запуск отката)."
+                    return 1
+                fi
+            fi
             chmod 600 "$CONFIG_FILE" 2>/dev/null
-            log_debug "Файлы клиентов восстановлены в $AWG_DIR"
+            log_debug "Файлы клиентов восстановлены в $_rcd"
         else
             log_debug "Бэкап без клиентских файлов (clients/ пуст) - пропуск копирования."
         fi
@@ -1430,7 +1484,14 @@ modify_client() {
         die "Клиент '$name' не найден."
     fi
 
-    local cf="$AWG_DIR/$name.conf"
+    # Файлы клиента в обеих папках (D#436): какую копию править, не понять.
+    if ! awg_client_refuse_both "$name"; then
+        exec {modify_lock_fd}>&-
+        return 1
+    fi
+    local _cdir
+    _cdir=$(awg_client_dir "$name")
+    local cf="$_cdir/$name.conf"
     if [[ ! -f "$cf" ]]; then exec {modify_lock_fd}>&-; die "Файл $cf не найден."; fi
 
     if ! grep -q -E "^${param}[[:space:]]*=" "$cf"; then
@@ -1561,7 +1622,7 @@ modify_client() {
     # отказ удаления возвращает ошибку при нетронутом .conf. Проверки значения
     # стоят выше, поэтому отвергнутая правка файлы не трогает.
     local _df
-    for _df in "$AWG_DIR/${name}.png" "$AWG_DIR/${name}.vpnuri" "$AWG_DIR/${name}.vpnuri.png"; do
+    for _df in "$_cdir/${name}.png" "$_cdir/${name}.vpnuri" "$_cdir/${name}.vpnuri.png"; do
         [[ -e "$_df" || -L "$_df" ]] || continue
         if ! rm -f "$_df" || [[ -e "$_df" || -L "$_df" ]]; then
             log_error "Не удалось удалить $_df перед правкой - параметр '$param' не изменён."
@@ -2018,10 +2079,21 @@ check_server() {
     fi
     _ipopts_guard_report
 
+    # Клиенты, чьи файлы лежат и в $AWG_DIR, и в $AWG_DIR/clients (D#436): regen,
+    # modify, rename и backup им откажут, поэтому check называет их заранее.
+    local _c_both=() _c_bn _c_jboth=""
+    while IFS= read -r _c_bn; do
+        [[ -n "$_c_bn" ]] && awg_client_in_both "$_c_bn" && _c_both+=("$_c_bn")
+    done < <(sed -n 's/^#_Name = //p' "$SERVER_CONF_FILE" 2>/dev/null)
+    if (( ${#_c_both[@]} )); then
+        log_warn "Файлы клиентов лежат и в $AWG_DIR, и в $AWG_DIR/clients: ${_c_both[*]}. Оставьте по одной копии: пока их две, regen, modify, rename и backup отказывают."
+    fi
+
     if [[ "${JSON_OUTPUT:-0}" -eq 1 ]]; then
         local _c_clients _jok=false _c_ep _c_jep=null _c_jexit=null
         _c_clients=$(grep -c '^\[Peer\]' "$SERVER_CONF_FILE" 2>/dev/null) || _c_clients=0
         [[ "$ok" -eq 1 ]] && _jok=true
+        for _c_bn in "${_c_both[@]}"; do _c_jboth+="${_c_jboth:+,}\"$(json_escape "$_c_bn")\""; done
         # Адреса входа и выхода для GUI (#439). Вход - только сохранённый
         # AWG_ENDPOINT: без него add и regen спрашивают публичный IP у внешних
         # сервисов (до 5 с на каждый), а check опрашивают регулярно. Подоболочка
@@ -2029,7 +2101,7 @@ check_server() {
         _c_ep=$(AWG_ENDPOINT=""; safe_load_config "$CONFIG_FILE" >/dev/null 2>&1; printf '%s' "${AWG_ENDPOINT:-}")
         [[ -n "$_c_ep" ]] && _c_jep="\"$(json_escape "$_c_ep")\""
         [[ -n "$_exit_ip" ]] && _c_jexit="\"$(json_escape "$_exit_ip")\""
-        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\",\"endpoint\":$_c_jep,\"exit_ip\":$_c_jexit}"
+        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients,\"in_both_folders\":[$_c_jboth]},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\",\"endpoint\":$_c_jep,\"exit_ip\":$_c_jexit}"
     fi
 
     if [[ "$ok" -eq 1 ]]; then
@@ -3023,13 +3095,15 @@ list_clients() {
             color_start="\033[0;37m"
         fi
 
-        [[ -f "$AWG_DIR/${name}.conf" ]] && cf="+"
-        [[ -f "$AWG_DIR/${name}.png" ]] && png="+"
+        local _lcd
+        _lcd=$(awg_client_dir "$name")
+        [[ -f "$_lcd/${name}.conf" ]] && cf="+"
+        [[ -f "$_lcd/${name}.png" ]] && png="+"
 
         if [[ "$cf" == "+" ]]; then
             # Extract IPv4 and optional IPv6 from Address line (dual-stack aware)
             local _addr_line
-            _addr_line=$(awk '/^Address[ \t]*=/ { sub(/^Address[ \t]*=[ \t]*/, ""); print; exit }' "$AWG_DIR/${name}.conf" 2>/dev/null)
+            _addr_line=$(awk '/^Address[ \t]*=/ { sub(/^Address[ \t]*=[ \t]*/, ""); print; exit }' "$_lcd/${name}.conf" 2>/dev/null)
             if [[ -n "$_addr_line" ]]; then
                 local _a1 _a2
                 _a1="${_addr_line%%,*}"
@@ -3267,8 +3341,10 @@ stats_clients() {
         [[ "$handshake" =~ ^(0|[1-9][0-9]*)$ ]] || handshake=0
 
         local ip="-"
-        if [[ -f "$AWG_DIR/${cname}.conf" ]]; then
-            ip=$(grep -oP 'Address = \K[0-9.]+' "$AWG_DIR/${cname}.conf" 2>/dev/null) || ip="?"
+        local _scd
+        _scd=$(awg_client_dir "$cname")
+        if [[ -f "$_scd/${cname}.conf" ]]; then
+            ip=$(grep -oP 'Address = \K[0-9.]+' "$_scd/${cname}.conf" 2>/dev/null) || ip="?"
         fi
 
         local hs_str="никогда"
@@ -3353,9 +3429,9 @@ show_client_qr() {
         return 1
     fi
     if [[ "$vpn" -eq 1 ]]; then
-        file="$AWG_DIR/${name}.vpnuri"; flags=(-8); what="ссылки vpn:// (приложение Amnezia VPN)"
+        file="$(awg_client_dir "$name")/${name}.vpnuri"; flags=(-8); what="ссылки vpn:// (приложение Amnezia VPN)"
     else
-        file="$AWG_DIR/${name}.conf"; what="конфига (приложение AmneziaWG)"
+        file="$(awg_client_dir "$name")/${name}.conf"; what="конфига (приложение AmneziaWG)"
     fi
     if [[ ! -s "$file" ]]; then
         _JSON_ERR="нет файла клиента"
@@ -4878,7 +4954,16 @@ rename_client() {
 
     # Восемь видов файлов: конфиг, два QR, ссылка, два ключа, метка срока и
     # копии .conf.bak-*, которые modify оставляет, когда не смог вернуть конфиг.
-    pre=("$AWG_DIR/" "$AWG_DIR/" "$AWG_DIR/" "$AWG_DIR/" "$KEYS_DIR/" "$KEYS_DIR/" "$edir/")
+    # Папка файлов клиента (D#436): там лежат его файлы. Файлы в обеих папках - отказ.
+    if awg_client_in_both "$old"; then
+        exec {lock_fd}>&-
+        _JSON_ERR="client files are in both folders"
+        awg_client_refuse_both "$old"
+        return 1
+    fi
+    local cdir d s
+    cdir=$(awg_client_dir "$old")
+    pre=("$cdir/" "$cdir/" "$cdir/" "$cdir/" "$KEYS_DIR/" "$KEYS_DIR/" "$edir/")
     suf=(.conf .png .vpnuri .vpnuri.png .private .public "")
     for i in "${!pre[@]}"; do
         src="${pre[i]}${old}${suf[i]}"
@@ -4886,15 +4971,23 @@ rename_client() {
         [[ -e "$dst" || -L "$dst" ]] && busy+=("$dst")
         if [[ -e "$src" || -L "$src" ]]; then srcs+=("$src"); dsts+=("$dst"); fi
     done
-    for src in "$AWG_DIR/${old}.conf.bak-"*; do
+    for src in "$cdir/${old}.conf.bak-"*; do
         [[ -e "$src" || -L "$src" ]] || continue
-        dst="$AWG_DIR/${new}${src#"$AWG_DIR/${old}"}"
+        dst="$cdir/${new}${src#"$cdir/${old}"}"
         srcs+=("$src"); dsts+=("$dst")
     done
     # Любая копия .conf.bak-* нового имени - чужая, даже с суффиксом, которого
     # у старого клиента нет: после переноса она легла бы рядом с его файлами.
-    for dst in "$AWG_DIR/${new}.conf.bak-"*; do
+    for dst in "$AWG_DIR/${new}.conf.bak-"* "$AWG_DIR/clients/${new}.conf.bak-"*; do
         [[ -e "$dst" || -L "$dst" ]] && busy+=("$dst")
+    done
+    # Файлы нового имени во второй папке тоже чужие: после переноса имя
+    # оказалось бы в обеих папках.
+    for d in "$AWG_DIR" "$AWG_DIR/clients"; do
+        [[ "$d" == "$cdir" ]] && continue
+        for s in .conf .png .vpnuri .vpnuri.png; do
+            [[ -e "$d/${new}$s" || -L "$d/${new}$s" ]] && busy+=("$d/${new}$s")
+        done
     done
     # Файл нового имени без клиента - остаток прежнего клиента или чужой файл.
     # Перезаписывать его молча нельзя: в нём может быть чужой ключ или срок.
@@ -4961,9 +5054,9 @@ rename_client() {
     log "Клиент '$old' переименован в '$new' (файлов перенесено: ${#srcs[@]}). Ключи, адрес и конфиг клиента прежние, применять конфигурацию не нужно."
     _warn_android_name_len "$new"
     local _jconf=null _jqr=null _juri=null _jexp=null _jexperr=null _jv=""
-    [[ -f "$AWG_DIR/${new}.conf" ]] && _jconf="\"$(json_escape "$AWG_DIR/${new}.conf")\""
-    [[ -f "$AWG_DIR/${new}.png" ]] && _jqr="\"$(json_escape "$AWG_DIR/${new}.png")\""
-    [[ -f "$AWG_DIR/${new}.vpnuri" ]] && _juri="\"$(json_escape "$AWG_DIR/${new}.vpnuri")\""
+    [[ -f "$cdir/${new}.conf" ]] && _jconf="\"$(json_escape "$cdir/${new}.conf")\""
+    [[ -f "$cdir/${new}.png" ]] && _jqr="\"$(json_escape "$cdir/${new}.png")\""
+    [[ -f "$cdir/${new}.vpnuri" ]] && _juri="\"$(json_escape "$cdir/${new}.vpnuri")\""
     # Та же каноническая форма метки, что у list, expiry и крона. Метка есть, но
     # не читается - это expires_at_error, как у list, а не «бессрочный».
     if [[ -e "$edir/$new" || -L "$edir/$new" ]]; then
@@ -5194,7 +5287,8 @@ case $COMMAND in
             elif grep -qxF "#_Name = ${_cname}" "$SERVER_CONF_FILE"; then
                 _stamp_state=exists
             else
-                rm -f "$AWG_DIR/${_cname}.png" "$AWG_DIR/${_cname}.vpnuri" "$AWG_DIR/${_cname}.vpnuri.png"
+                rm -f "$AWG_DIR/${_cname}.png" "$AWG_DIR/${_cname}.vpnuri" "$AWG_DIR/${_cname}.vpnuri.png" \
+                    "$AWG_DIR/clients/${_cname}.png" "$AWG_DIR/clients/${_cname}.vpnuri" "$AWG_DIR/clients/${_cname}.vpnuri.png"
                 if ! rm -f "$_stale_stamp" 2>/dev/null || [[ -e "$_stale_stamp" || -L "$_stale_stamp" ]]; then
                     _stamp_state=stuck
                 fi
@@ -5224,13 +5318,13 @@ case $COMMAND in
                 log "Клиент '$_cname' добавлен."
                 # .png упоминаем только если QR реально создан (qrencode может
                 # отсутствовать) - симметрично проверке .vpnuri ниже.
-                if [[ -f "$AWG_DIR/${_cname}.png" ]]; then
-                    log "Файлы: $AWG_DIR/${_cname}.conf, $AWG_DIR/${_cname}.png"
+                if [[ -f "$(awg_client_dir "$_cname")/${_cname}.png" ]]; then
+                    log "Файлы: $(awg_client_dir "$_cname")/${_cname}.conf, $(awg_client_dir "$_cname")/${_cname}.png"
                 else
-                    log "Файлы: $AWG_DIR/${_cname}.conf"
+                    log "Файлы: $(awg_client_dir "$_cname")/${_cname}.conf"
                 fi
-                if [[ -f "$AWG_DIR/${_cname}.vpnuri" ]]; then
-                    log "vpn:// URI: $AWG_DIR/${_cname}.vpnuri"
+                if [[ -f "$(awg_client_dir "$_cname")/${_cname}.vpnuri" ]]; then
+                    log "vpn:// URI: $(awg_client_dir "$_cname")/${_cname}.vpnuri"
                 fi
                 if [[ -n "$EXPIRES_DURATION" ]]; then
                     # Метку ставим под блокировкой конфига и только если её ещё
@@ -5267,8 +5361,8 @@ case $COMMAND in
                 # существует на момент ответа (generate_client рапортует успех
                 # и при провале QR/URI); expires_at - epoch или null.
                 _jqr="null"; _juri="null"; _jexp="null"
-                [[ -f "$AWG_DIR/${_cname}.png" ]] && _jqr="\"$(json_escape "$AWG_DIR/${_cname}.png")\""
-                [[ -f "$AWG_DIR/${_cname}.vpnuri" ]] && _juri="\"$(json_escape "$AWG_DIR/${_cname}.vpnuri")\""
+                [[ -f "$(awg_client_dir "$_cname")/${_cname}.png" ]] && _jqr="\"$(json_escape "$(awg_client_dir "$_cname")/${_cname}.png")\""
+                [[ -f "$(awg_client_dir "$_cname")/${_cname}.vpnuri" ]] && _juri="\"$(json_escape "$(awg_client_dir "$_cname")/${_cname}.vpnuri")\""
                 if [[ -n "$EXPIRES_DURATION" ]]; then
                     _jexp_val=$(get_client_expiry "$_cname" 2>/dev/null) || _jexp_val=""
                     # Та же каноническая форма, что в list_clients и в проверке
@@ -5282,7 +5376,7 @@ case $COMMAND in
                 # IPv4 дополняется IPv6-маршрутом (iOS-правило). Боту это снимает
                 # проверочный вызов после создания.
                 _jaip="null"
-                _jaip_val=$(sed -n '/^\[Peer\]/,$ s/^AllowedIPs[ \t]*=[ \t]*//p' "$AWG_DIR/${_cname}.conf")
+                _jaip_val=$(sed -n '/^\[Peer\]/,$ s/^AllowedIPs[ \t]*=[ \t]*//p' "$(awg_client_dir "$_cname")/${_cname}.conf")
                 if [[ -n "$_jaip_val" ]]; then
                     _jaip="\"$(json_escape "$_jaip_val")\""
                 else
@@ -5290,9 +5384,9 @@ case $COMMAND in
                     # отказ чтения, и при ok:true молчать о нём нельзя; причину
                     # (stderr sed) не глушим. Двусмысленность null разведена по
                     # образцу expires_at_error из этого же [Unreleased].
-                    log_error "Не удалось прочитать применённый AllowedIPs клиента '$_cname' из $AWG_DIR/${_cname}.conf - в JSON ушло allowed_ips:null."
+                    log_error "Не удалось прочитать применённый AllowedIPs клиента '$_cname' из $(awg_client_dir "$_cname")/${_cname}.conf - в JSON ушло allowed_ips:null."
                 fi
-                _jr+=("{\"name\":\"$(json_escape "$_cname")\",\"status\":\"created\",\"conf\":\"$(json_escape "$AWG_DIR/${_cname}.conf")\",\"qr\":$_jqr,\"vpnuri\":$_juri,\"expires_at\":$_jexp,\"allowed_ips\":$_jaip}")
+                _jr+=("{\"name\":\"$(json_escape "$_cname")\",\"status\":\"created\",\"conf\":\"$(json_escape "$(awg_client_dir "$_cname")/${_cname}.conf")\",\"qr\":$_jqr,\"vpnuri\":$_juri,\"expires_at\":$_jexp,\"allowed_ips\":$_jaip}")
             else
                 log_error "Ошибка добавления клиента '$_cname'."
                 _cmd_rc=1
@@ -5385,7 +5479,7 @@ case $COMMAND in
                     elif (( _rm_cl != 0 )); then
                         # Блокировку не дали: удалять вслепую нельзя, имя мог уже
                         # занять другой клиент. Файлы оставляем и называем, код 1.
-                        log_error "Клиент '$_rname' снят с сервера, но его файлы не удалены: блокировка конфига не получена. Если клиента '$_rname' нет в list, удалите вручную: $AWG_DIR/${_rname}.conf, .png, .vpnuri, .vpnuri.png, $KEYS_DIR/${_rname}.private, .public, ${EXPIRY_DIR:-$AWG_DIR/expiry}/${_rname}"
+                        log_error "Клиент '$_rname' снят с сервера, но его файлы не удалены: блокировка конфига не получена. Если клиента '$_rname' нет в list, удалите вручную: $(awg_client_dir "$_rname")/${_rname}.conf, .png, .vpnuri, .vpnuri.png, $KEYS_DIR/${_rname}.private, .public, ${EXPIRY_DIR:-$AWG_DIR/expiry}/${_rname}"
                         _cmd_rc=1
                     fi
                     log "Клиент '$_rname' удалён."
@@ -5516,8 +5610,8 @@ case $COMMAND in
             # на файл, собранный в этом запуске (если параллельно с тем же
             # клиентом ничего не делали), а null значит, что актуального файла нет.
             _jqr="null"; _juri="null"
-            [[ -f "$AWG_DIR/${CLIENT_NAME}.png" ]] && _jqr="\"$(json_escape "$AWG_DIR/${CLIENT_NAME}.png")\""
-            [[ -f "$AWG_DIR/${CLIENT_NAME}.vpnuri" ]] && _juri="\"$(json_escape "$AWG_DIR/${CLIENT_NAME}.vpnuri")\""
+            [[ -f "$(awg_client_dir "$CLIENT_NAME")/${CLIENT_NAME}.png" ]] && _jqr="\"$(json_escape "$(awg_client_dir "$CLIENT_NAME")/${CLIENT_NAME}.png")\""
+            [[ -f "$(awg_client_dir "$CLIENT_NAME")/${CLIENT_NAME}.vpnuri" ]] && _juri="\"$(json_escape "$(awg_client_dir "$CLIENT_NAME")/${CLIENT_NAME}.vpnuri")\""
             json_out "{\"command\":\"modify\",\"ok\":true,\"name\":\"$(json_escape "$CLIENT_NAME")\",\"param\":\"$(json_escape "$PARAM")\",\"value\":\"$(json_escape "$VALUE")\",\"qr\":$_jqr,\"vpnuri\":$_juri}"
         else
             _cmd_rc=1

@@ -128,6 +128,8 @@ scp root@SERVER_IP:/root/awg/my_iphone.png .
 scp root@SERVER_IP:/root/awg/my_iphone.vpnuri.png .
 ```
 
+If you installed with `--clients-subdir`, the files are in `/root/awg/clients/` instead: `scp root@SERVER_IP:/root/awg/clients/my_iphone.conf .` ([details](ADVANCED.en.md#clients-subdir-adv)).
+
 With a non-standard SSH port, `scp` takes it as `-P` (capital P):
 
 ```bash

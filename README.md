@@ -457,6 +457,8 @@ minisign -V -P RWQXfpABHIpZPttqrwYrQNHRTk/iLIz4cVh9KkRwAElHP+CoW/NPEysN \
 | `.vpnuri` | `/root/awg/имя.vpnuri` | `vpn://` URI для Amnezia Client |
 | `.vpnuri.png` | `/root/awg/имя.vpnuri.png` | QR-код ссылки `vpn://` для приложения Amnezia VPN |
 
+Если сервер поставлен с флагом `--clients-subdir` (с 6.6.0), эти файлы лежат в `/root/awg/clients/`, и в командах ниже нужен этот путь. Подробнее - [ADVANCED.md](ADVANCED.md#clients-subdir-adv).
+
 **Скачать конфиг на компьютер:**
 
 ```bash

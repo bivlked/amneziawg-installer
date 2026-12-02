@@ -128,6 +128,95 @@ awg_copy_inherit() {
     return 0
 }
 
+# Папка файлов клиента (<имя>.conf, .png, .vpnuri, .vpnuri.png). Установка с
+# флагом --clients-subdir пишет CLIENTS_SUBDIR=1 в awgsetup_cfg.init, и новые
+# клиенты создаются в $AWG_DIR/clients (D#436); без ключа - прямо в $AWG_DIR,
+# как до 6.6.0. Существующий клиент остаётся там, где лежат его файлы: место
+# определяется по файлам, а не по ключу, поэтому крон срока, который конфиг не
+# читает, находит клиента в любой раскладке. Ключи (keys/) и метки срока
+# (expiry/) от раскладки не зависят.
+
+# _awg_client_files_in <каталог> <имя> [conf]: код 0, если в каталоге есть файл
+# клиента (с третьим аргументом - только .conf). Битая ссылка тоже считается.
+_awg_client_files_in() {
+    local f
+    for f in "$1/$2.conf" "$1/$2.png" "$1/$2.vpnuri" "$1/$2.vpnuri.png"; do
+        [[ -e "$f" || -L "$f" ]] && return 0
+        [[ -n "${3:-}" ]] && return 1
+    done
+    return 1
+}
+
+# awg_client_dir <имя>: печатает папку файлов клиента. Сначала там, где лежит
+# его .conf, потом там, где есть любой его файл ($AWG_DIR/clients раньше
+# $AWG_DIR); файлов нет нигде - папка для новых клиентов по CLIENTS_SUBDIR.
+# Блокировку не берёт: её уже держат add, regen, modify и rename, а второй
+# flock на тот же файл через другой дескриптор повесил бы процесс на самом себе.
+awg_client_dir() {
+    local sub="$AWG_DIR/clients"
+    if _awg_client_files_in "$sub" "$1" conf; then
+        printf '%s\n' "$sub"
+    elif _awg_client_files_in "$AWG_DIR" "$1" conf; then
+        printf '%s\n' "$AWG_DIR"
+    elif _awg_client_files_in "$sub" "$1"; then
+        printf '%s\n' "$sub"
+    elif _awg_client_files_in "$AWG_DIR" "$1"; then
+        printf '%s\n' "$AWG_DIR"
+    elif [[ "${CLIENTS_SUBDIR:-0}" == 1 ]]; then
+        printf '%s\n' "$sub"
+    else
+        printf '%s\n' "$AWG_DIR"
+    fi
+}
+
+# awg_client_in_both <имя>: код 0, если файлы клиента есть и в $AWG_DIR, и в
+# $AWG_DIR/clients.
+awg_client_in_both() {
+    _awg_client_files_in "$AWG_DIR/clients" "$1" && _awg_client_files_in "$AWG_DIR" "$1"
+}
+
+# awg_client_refuse_both <имя>: отказ, если файлы клиента лежат в обеих папках.
+# Какая копия настоящая, по файлам не понять, а regen, modify и rename изменили
+# бы одну и оставили вторую.
+awg_client_refuse_both() {
+    awg_client_in_both "$1" || return 0
+    log_error "Файлы клиента '$1' лежат и в $AWG_DIR, и в $AWG_DIR/clients: непонятно, какие из них настоящие. Оставьте одну копию (вторую перенесите или удалите) и повторите."
+    return 1
+}
+
+# awg_client_dir_ensure <папка>: создать $AWG_DIR/clients, если её нет. Режим
+# 700 закрывает её от остальных с первого мгновения. С default ACL на $AWG_DIR
+# такой режим обнуляет маску ACL новой папки, и пользователь, которому доступ
+# выдан через ACL, в неё не войдёт (как с файлами в issue #437), поэтому маска
+# возвращается такой, какой её дало бы наследование: маска default ACL
+# $AWG_DIR, вместе с x (папке он нужен для входа). Без ACL папка остаётся 700.
+awg_client_dir_ensure() {
+    local d="$1" m perm=""
+    [[ "$d" == "$AWG_DIR" ]] && return 0
+    if [[ -L "$d" || ( -e "$d" && ! -d "$d" ) ]]; then
+        log_error "$d должна быть папкой, а это ссылка или файл: файлы клиентов туда не пишу"
+        return 1
+    fi
+    [[ -d "$d" ]] && return 0
+    if ! mkdir -m 700 -- "$d" && [[ ! -d "$d" ]]; then
+        log_error "Не удалось создать папку файлов клиентов $d"
+        return 1
+    fi
+    if [[ "$(ls -ld -- "$d" 2>/dev/null)" =~ ^.{10}\+ ]]; then
+        m=$(getfacl -cdp -- "$AWG_DIR" 2>/dev/null | sed -n 's/^mask::\([r-][w-][x-]\).*/\1/p')
+        if [[ -n "$m" ]]; then
+            [[ "${m:0:1}" == r ]] && perm+=r
+            [[ "${m:1:1}" == w ]] && perm+=w
+            [[ "${m:2:1}" == x ]] && perm+=x
+            if ! chmod "g=$perm" -- "$d"; then
+                log_error "Не удалось выставить маску ACL папки $d"
+                return 1
+            fi
+        fi
+    fi
+    return 0
+}
+
 # --- Заглушки для логирования (переопределяются вызывающим скриптом) ---
 if ! declare -f log >/dev/null 2>&1; then
     log()       { echo "[INFO] $1"; }
@@ -1631,7 +1720,7 @@ safe_load_config() {
     # CLIENT_DNS и CLIENT_IPV6_DIRECT живут только в файле: без сброса переменная
     # из окружения root (CLIENT_DNS=... manage add) молча ушла бы в новых клиентов
     # на установках, где строки в файле ещё нет.
-    unset CLIENT_DNS CLIENT_IPV6_DIRECT
+    unset CLIENT_DNS CLIENT_IPV6_DIRECT CLIENTS_SUBDIR
     if [[ ! -f "$config_file" ]]; then return 1; fi
 
     local line key value first_line=1
@@ -1661,6 +1750,15 @@ safe_load_config() {
                 AWG_H1|AWG_H2|AWG_H3|AWG_H4|AWG_I1|AWG_I1_PIN|AWG_I2|AWG_I3|AWG_I4|AWG_I5|AWG_PRESET|NO_TWEAKS|NO_CPS|NO_PSK|AWG_EXIT_IP|KEEP_PACKAGES|\
                 AWG_APPLY_MODE|ALLOW_IPV6_TUNNEL|IPV6_SUBNET|SERVER_HAS_NATIVE_IPV6|PREV_AWG_PORT|CLIENT_ISOLATION|CLIENT_ISOLATION_NET|AWG_PROTOCOL|AWG_CPA|AWG_SERVER_NAME|CLIENT_DNS|CLIENT_IPV6_DIRECT)
                     export "$key=$value"
+                    ;;
+                CLIENTS_SUBDIR)
+                    # Раскладка файлов клиентов (D#436): только 0 или 1. Другое
+                    # значение называется, и новые клиенты идут в $AWG_DIR, как без ключа.
+                    if [[ "$value" == 0 || "$value" == 1 ]]; then
+                        export "$key=$value"
+                    else
+                        log_warn "CLIENTS_SUBDIR='$value' в $config_file не 0 и не 1: новые клиенты создаются в $AWG_DIR, как без ключа."
+                    fi
                     ;;
                 *)
                     # Строка CLIENT_DNS, которую разбор не узнал, называется: иначе новые
@@ -3783,7 +3881,9 @@ render_client_config() {
         client_dns=$(awg_client_dns) || return 1
     fi
 
-    local conf_file="$AWG_DIR/${name}.conf"
+    local _cdir
+    _cdir=$(awg_client_dir "$name")
+    local conf_file="$_cdir/${name}.conf"
     # База маршрутов: индивидуальный override клиента (CLIENT_ALLOWED_IPS,
     # Issue #253) или глобальный режим сервера (ALLOWED_IPS из
     # awgsetup_cfg.init).
@@ -3887,9 +3987,10 @@ render_client_config() {
         fi
     fi
 
-    # temp в каталоге клиентского конфига ($AWG_DIR) -> mv = атомарный rename.
+    # temp в каталоге клиентского конфига ($_cdir) -> mv = атомарный rename.
     local tmpfile
-    tmpfile=$(awg_mktemp_client "$AWG_DIR") || { log_error "Ошибка mktemp"; return 1; }
+    awg_client_dir_ensure "$_cdir" || return 1
+    tmpfile=$(awg_mktemp_client "$_cdir") || { log_error "Ошибка mktemp"; return 1; }
 
     local address_line
     if [[ -n "$client_ipv6" ]]; then
@@ -5157,8 +5258,10 @@ remove_peer_from_server() {
 # generate_qr <name>
 generate_qr() {
     local name="$1"
-    local conf_file="$AWG_DIR/${name}.conf"
-    local png_file="$AWG_DIR/${name}.png"
+    local _cdir
+    _cdir=$(awg_client_dir "$name")
+    local conf_file="$_cdir/${name}.conf"
+    local png_file="$_cdir/${name}.png"
 
     if [[ ! -f "$conf_file" ]]; then
         log_error "Конфиг клиента '$name' не найден: $conf_file"
@@ -5176,7 +5279,7 @@ generate_qr() {
     # одной ФС) И регистрирует его в общем cleanup-реестре, поэтому SIGKILL
     # между qrencode и mv не оставит осиротевший tmp.
     local tmp_png
-    tmp_png=$(awg_mktemp_client "$AWG_DIR") || { log_error "Ошибка mktemp для QR '$name'"; return 1; }
+    tmp_png=$(awg_mktemp_client "$_cdir") || { log_error "Ошибка mktemp для QR '$name'"; return 1; }
     if ! qrencode -t png -o "$tmp_png" < "$conf_file"; then
         log_error "Ошибка генерации QR-кода для '$name'"
         rm -f "$tmp_png"
@@ -5196,8 +5299,10 @@ generate_qr() {
 generate_vpn_uri() {
     case $- in *x*) _awg_xtrace_guard generate_vpn_uri "$@"; return ;; esac
     local name="$1"
-    local conf_file="$AWG_DIR/${name}.conf"
-    local uri_file="$AWG_DIR/${name}.vpnuri"
+    local _cdir
+    _cdir=$(awg_client_dir "$name")
+    local conf_file="$_cdir/${name}.conf"
+    local uri_file="$_cdir/${name}.vpnuri"
 
     if [[ ! -f "$conf_file" ]]; then
         log_error "Конфиг клиента '$name' не найден: $conf_file"
@@ -5427,7 +5532,7 @@ generate_vpn_uri() {
     # Пишем через tmp + atomic mv (как .conf/.png), чтобы обрыв записи не оставил
     # пустой/обрезанный .vpnuri поверх рабочего.
     local _uri_tmp
-    _uri_tmp=$(awg_mktemp_client "$AWG_DIR") || { log_error "Ошибка mktemp для vpn:// URI '$name'"; return 1; }
+    _uri_tmp=$(awg_mktemp_client "$_cdir") || { log_error "Ошибка mktemp для vpn:// URI '$name'"; return 1; }
     printf '%s\n' "$vpn_uri" > "$_uri_tmp" || { rm -f "$_uri_tmp"; log_error "Ошибка записи vpn:// URI для '$name'"; return 1; }
     if ! mv -f "$_uri_tmp" "$uri_file"; then
         rm -f "$_uri_tmp"
@@ -5446,8 +5551,10 @@ generate_vpn_uri() {
 # старая версия файла остаётся на месте, новая появляется только целиком.
 generate_qr_vpnuri() {
     local name="$1"
-    local uri_file="$AWG_DIR/${name}.vpnuri"
-    local png_file="$AWG_DIR/${name}.vpnuri.png"
+    local _cdir
+    _cdir=$(awg_client_dir "$name")
+    local uri_file="$_cdir/${name}.vpnuri"
+    local png_file="$_cdir/${name}.vpnuri.png"
     local tmp_png
 
     if [[ ! -f "$uri_file" ]]; then
@@ -5461,7 +5568,7 @@ generate_qr_vpnuri() {
     fi
 
     # tmp через awg_mktemp (общий cleanup-реестр + atomic mv в той же ФС).
-    tmp_png=$(awg_mktemp_client "$AWG_DIR") || { log_error "Ошибка mktemp для QR vpn:// '$name'"; return 1; }
+    tmp_png=$(awg_mktemp_client "$_cdir") || { log_error "Ошибка mktemp для QR vpn:// '$name'"; return 1; }
 
     # Флаги qrencode для длинных vpn:// URI с PSK (issue #72):
     #   -8    единый 8-битный byte-режим. Без него оптимизатор qrencode дробит
@@ -5544,7 +5651,9 @@ _awg31_refuse_client_leftovers() {
     [[ "$gen" == "3.1" ]] || return 0
     for name in "$@"; do
         for f in "$AWG_DIR/${name}.conf" "$AWG_DIR/${name}.png" "$AWG_DIR/${name}.vpnuri" \
-                 "$AWG_DIR/${name}.vpnuri.png" "$KEYS_DIR/${name}.private" "$KEYS_DIR/${name}.public"; do
+                 "$AWG_DIR/${name}.vpnuri.png" "$AWG_DIR/clients/${name}.conf" "$AWG_DIR/clients/${name}.png" \
+                 "$AWG_DIR/clients/${name}.vpnuri" "$AWG_DIR/clients/${name}.vpnuri.png" \
+                 "$KEYS_DIR/${name}.private" "$KEYS_DIR/${name}.public"; do
             if [[ -e "$f" || -L "$f" ]]; then
                 log_error "Остался файл клиента '$name': $f. Установка 3.1 остановлена до первых изменений: уберите остатки прежнего клиента и повторите"
                 return 1
@@ -5582,9 +5691,11 @@ _awg31_set_snapshot() {
     _AWG31_SET_SNAP=()
     gen=$(_awg_generation_from_init "$CONFIG_FILE") || return 0
     [[ "$gen" == "3.1" ]] || return 0
-    for f in "$AWG_DIR/${name}.conf" "$AWG_DIR/${name}.png" "$AWG_DIR/${name}.vpnuri" "$AWG_DIR/${name}.vpnuri.png"; do
+    local _cdir
+    _cdir=$(awg_client_dir "$name")
+    for f in "$_cdir/${name}.conf" "$_cdir/${name}.png" "$_cdir/${name}.vpnuri" "$_cdir/${name}.vpnuri.png"; do
         if [[ -e "$f" || -L "$f" ]]; then
-            if ! tmp=$(awg_mktemp "$AWG_DIR") || ! cp -a "$f" "$tmp"; then
+            if ! tmp=$(awg_mktemp "$_cdir") || ! cp -a "$f" "$tmp"; then
                 log_error "Не удалось сохранить копию $f перед перевыпуском клиента '$name' - перевыпуск не начат."
                 _awg31_set_drop
                 return 1
@@ -5659,7 +5770,9 @@ _awg31_undo_client() {
     _remove_client_files "$name"
     local _left=""
     for f in "$AWG_DIR/${name}.conf" "$AWG_DIR/${name}.png" "$AWG_DIR/${name}.vpnuri" \
-             "$AWG_DIR/${name}.vpnuri.png" "$KEYS_DIR/${name}.private" "$KEYS_DIR/${name}.public"; do
+             "$AWG_DIR/${name}.vpnuri.png" "$AWG_DIR/clients/${name}.conf" "$AWG_DIR/clients/${name}.png" \
+             "$AWG_DIR/clients/${name}.vpnuri" "$AWG_DIR/clients/${name}.vpnuri.png" \
+             "$KEYS_DIR/${name}.private" "$KEYS_DIR/${name}.public"; do
         [[ -e "$f" || -L "$f" ]] && _left+=" $f"
     done
     exec {lock_fd}>&-
@@ -5728,8 +5841,10 @@ _awg_client_artifacts_check_body() {
         log_error "awg_client_artifacts_check: не указано имя клиента"
         return 1
     fi
-    conf="$AWG_DIR/${name}.conf"
-    for f in "$conf" "$AWG_DIR/${name}.png" "$AWG_DIR/${name}.vpnuri" "$AWG_DIR/${name}.vpnuri.png"; do
+    local _cdir
+    _cdir=$(awg_client_dir "$name")
+    conf="$_cdir/${name}.conf"
+    for f in "$conf" "$_cdir/${name}.png" "$_cdir/${name}.vpnuri" "$_cdir/${name}.vpnuri.png"; do
         if [[ -L "$f" ]]; then
             log_error "Комплект клиента '$name' неполон: $f - символьная ссылка, а должен быть обычный файл"
             return 1
@@ -5743,12 +5858,12 @@ _awg_client_artifacts_check_body() {
             return 1
         fi
     done
-    if ! IFS= read -r uri_first < "$AWG_DIR/${name}.vpnuri"; then
-        log_error "Комплект клиента '$name': файл ссылки $AWG_DIR/${name}.vpnuri не читается"
+    if ! IFS= read -r uri_first < "$_cdir/${name}.vpnuri"; then
+        log_error "Комплект клиента '$name': файл ссылки $_cdir/${name}.vpnuri не читается"
         return 1
     fi
     if [[ "$uri_first" != vpn://* ]]; then
-        log_error "Комплект клиента '$name': $AWG_DIR/${name}.vpnuri не начинается с vpn:// - такую ссылку клиент не импортирует"
+        log_error "Комплект клиента '$name': $_cdir/${name}.vpnuri не начинается с vpn:// - такую ссылку клиент не импортирует"
         return 1
     fi
     gen=$(_awg_generation_from_init "$CONFIG_FILE") || {
@@ -5804,6 +5919,8 @@ _remove_client_files() {
     local name="$1"
     rm -f "$AWG_DIR/${name}.conf" "$AWG_DIR/${name}.png" \
         "$AWG_DIR/${name}.vpnuri" "$AWG_DIR/${name}.vpnuri.png" \
+        "$AWG_DIR/clients/${name}.conf" "$AWG_DIR/clients/${name}.png" \
+        "$AWG_DIR/clients/${name}.vpnuri" "$AWG_DIR/clients/${name}.vpnuri.png" \
         "$KEYS_DIR/${name}.private" "$KEYS_DIR/${name}.public"
 }
 
@@ -5888,7 +6005,7 @@ generate_client() {
     # ключей - иначе `add <существующее_имя>` молча перезатёр бы ключи живого
     # клиента (generate_keypair перезаписывает безусловно), а параллельный add
     # того же имени гонялся бы за перезапись.
-    if [[ -e "$KEYS_DIR/${name}.private" || -e "$KEYS_DIR/${name}.public" || -e "$AWG_DIR/${name}.conf" ]]; then
+    if [[ -e "$KEYS_DIR/${name}.private" || -e "$KEYS_DIR/${name}.public" || -e "$AWG_DIR/${name}.conf" || -e "$AWG_DIR/clients/${name}.conf" ]]; then
         log_error "Клиент '$name' уже существует. Используйте 'remove' или другое имя."
         exec {lock_fd}>&-
         return 1
@@ -5978,7 +6095,7 @@ generate_client() {
     local _set_fail=0
     if ! generate_qr "$name"; then
         _set_fail=1
-        log_warn "QR-код не создан. Конфиг: $AWG_DIR/${name}.conf"
+        log_warn "QR-код не создан. Конфиг: $(awg_client_dir "$name")/${name}.conf"
     fi
 
     # vpn:// URI и QR для Amnezia VPN app (необязательные).
@@ -6069,12 +6186,18 @@ regenerate_client() {
     fi
 
     # Читаем приватный ключ клиента
+    if ! awg_client_refuse_both "$name"; then
+        exec {lock_fd}>&-
+        return 1
+    fi
+    local _cdir
+    _cdir=$(awg_client_dir "$name")
     local client_privkey client_ip server_pubkey
     if [[ -f "$KEYS_DIR/${name}.private" ]]; then
         client_privkey=$(cat "$KEYS_DIR/${name}.private")
-    elif [[ -f "$AWG_DIR/${name}.conf" ]]; then
+    elif [[ -f "$_cdir/${name}.conf" ]]; then
         # Пробуем извлечь из существующего конфига
-        client_privkey=$(sed -n 's/^PrivateKey[ \t]*=[ \t]*//p' "$AWG_DIR/${name}.conf" | tr -d '[:space:]')
+        client_privkey=$(sed -n 's/^PrivateKey[ \t]*=[ \t]*//p' "$_cdir/${name}.conf" | tr -d '[:space:]')
     fi
 
     if [[ -z "$client_privkey" ]]; then
@@ -6157,8 +6280,8 @@ regenerate_client() {
     # от намеренного исключения не отличить, и заполнять её нельзя.
     local _AWG_CARVE_EPS _ep_new _ep_old=""
     _ep_new=$(_aip_endpoint_v4 "$endpoint")
-    if [[ -f "$AWG_DIR/${name}.conf" ]]; then
-        _ep_old=$(_aip_endpoint_v4 "$(sed -n 's/^Endpoint[ \t]*=[ \t]*//p' "$AWG_DIR/${name}.conf" | head -n 1 | tr -d '\r')")
+    if [[ -f "$_cdir/${name}.conf" ]]; then
+        _ep_old=$(_aip_endpoint_v4 "$(sed -n 's/^Endpoint[ \t]*=[ \t]*//p' "$_cdir/${name}.conf" | head -n 1 | tr -d '\r')")
     fi
     _AWG_CARVE_EPS="$_ep_new"
     [[ -n "$_ep_old" && "$_ep_old" != "$_ep_new" ]] && _AWG_CARVE_EPS="${_AWG_CARVE_EPS:+$_AWG_CARVE_EPS }$_ep_old"
@@ -6169,7 +6292,7 @@ regenerate_client() {
     # зашитой константой нельзя - так терялся CLIENT_DNS на пути восстановления.
     local current_dns="" current_keepalive="33" current_allowed_ips="${ALLOWED_IPS:-0.0.0.0/0}"
     local _had_conf=0
-    if [[ -f "$AWG_DIR/${name}.conf" ]]; then
+    if [[ -f "$_cdir/${name}.conf" ]]; then
         _had_conf=1
         local _v _raw
         # tr -d '[:space:]' стирал здесь пробелы после запятых, и regen писал
@@ -6180,13 +6303,13 @@ regenerate_client() {
         # заведомо невалидный CIDR, и awg-quick отказывался поднимать интерфейс
         # ГРОМКО; взять первую строку означало бы отдать пользователю валидный
         # конфиг, из которого часть сетей исчезла молча.
-        _raw=$(sed -n 's/^DNS[ \t]*=[ \t]*//p' "$AWG_DIR/${name}.conf")
+        _raw=$(sed -n 's/^DNS[ \t]*=[ \t]*//p' "$_cdir/${name}.conf")
         _awg_warn_multiline "$_raw" "DNS" "$name"
         _v=$(awg_normalize_csv "$(printf '%s' "$_raw" | paste -sd, -)")
         [[ -n "$_v" ]] && current_dns="$_v"
-        _v=$(sed -n 's/^PersistentKeepalive[ \t]*=[ \t]*//p' "$AWG_DIR/${name}.conf" | tr -d '[:space:]')
+        _v=$(sed -n 's/^PersistentKeepalive[ \t]*=[ \t]*//p' "$_cdir/${name}.conf" | tr -d '[:space:]')
         [[ -n "$_v" ]] && current_keepalive="$_v"
-        _raw=$(sed -n '/^\[Peer\]/,$ s/^AllowedIPs[ \t]*=[ \t]*//p' "$AWG_DIR/${name}.conf")
+        _raw=$(sed -n '/^\[Peer\]/,$ s/^AllowedIPs[ \t]*=[ \t]*//p' "$_cdir/${name}.conf")
         _awg_warn_multiline "$_raw" "AllowedIPs" "$name"
         _v=$(awg_normalize_csv "$(printf '%s' "$_raw" | paste -sd, -)")
         [[ -n "$_v" ]] && current_allowed_ips="$_v"
@@ -6195,7 +6318,7 @@ regenerate_client() {
         # выбросил бы его и сломал handshake (server peer всё ещё с PSK,
         # client conf уже без). CLIENT_PSK передаётся в render_client_config.
         local _psk
-        _psk=$(sed -n '/^\[Peer\]/,$ s/^PresharedKey[ \t]*=[ \t]*//p' "$AWG_DIR/${name}.conf" | tr -d '[:space:]')
+        _psk=$(sed -n '/^\[Peer\]/,$ s/^PresharedKey[ \t]*=[ \t]*//p' "$_cdir/${name}.conf" | tr -d '[:space:]')
         if [[ -n "$_psk" ]]; then
             export CLIENT_PSK="$_psk"
         else
@@ -6267,7 +6390,7 @@ regenerate_client() {
     # возвращается из копии, на 2.0 уже удалённые файлы остаются удалёнными, их
     # пересоберёт повторный regen.
     local _df _rm_err
-    for _df in "$AWG_DIR/${name}.png" "$AWG_DIR/${name}.vpnuri" "$AWG_DIR/${name}.vpnuri.png"; do
+    for _df in "$_cdir/${name}.png" "$_cdir/${name}.vpnuri" "$_cdir/${name}.vpnuri.png"; do
         [[ -e "$_df" || -L "$_df" ]] || continue
         if ! _rm_err=$(rm -f -- "$_df" 2>&1) || [[ -e "$_df" || -L "$_df" ]]; then
             log_error "Не удалось удалить $_df перед перевыпуском клиента '$name' - конфиг не изменён${_rm_err:+ ($_rm_err)}. Устраните причину и повторите regen '$name': он пересоберёт QR и vpn://."
@@ -6310,7 +6433,7 @@ regenerate_client() {
         # снимается, а замена ::/0 на 2000::/3 и её предупреждения не нужны.
         if [[ -z "$client_ipv6" && "${ALLOWED_IPS_MODE:-}" == "2" ]] && _client_ipv6_direct; then
             _aip_new=$(_aip_drop_our_v6 "$current_allowed_ips" "${ALLOWED_IPS:-}") && [[ -n "$_aip_new" ]] || {
-                log_error "Не удалось вычислить AllowedIPs для клиента '$name'. Конфиг уже перегенерирован из текущего режима маршрутизации, но индивидуальные настройки НЕ восстановлены - проверьте $AWG_DIR/${name}.conf."
+                log_error "Не удалось вычислить AllowedIPs для клиента '$name'. Конфиг уже перегенерирован из текущего режима маршрутизации, но индивидуальные настройки НЕ восстановлены - проверьте $_cdir/${name}.conf."
                 _awg31_set_restore_noted "$name"
                 exec {lock_fd}>&-
                 unset CLIENT_PSK
@@ -6331,7 +6454,7 @@ regenerate_client() {
             fi
         elif [[ -z "$client_ipv6" ]]; then
             _aip_new=$(_aip_migrate_legacy_v6 "$current_allowed_ips" "${ALLOWED_IPS:-}") && [[ -n "$_aip_new" ]] || {
-                log_error "Не удалось вычислить AllowedIPs для клиента '$name'. Конфиг уже перегенерирован из текущего режима маршрутизации, но индивидуальные настройки НЕ восстановлены - проверьте $AWG_DIR/${name}.conf."
+                log_error "Не удалось вычислить AllowedIPs для клиента '$name'. Конфиг уже перегенерирован из текущего режима маршрутизации, но индивидуальные настройки НЕ восстановлены - проверьте $_cdir/${name}.conf."
                 _awg31_set_restore_noted "$name"
                 exec {lock_fd}>&-
                 unset CLIENT_PSK
@@ -6362,7 +6485,7 @@ regenerate_client() {
             # Файл к этому моменту УЖЕ переписан render_client_config, поэтому
             # «конфиг не изменён» было бы ложью о состоянии, а это хуже отказа:
             # у человека не осталось бы повода заглянуть в файл.
-            log_error "Не удалось вычислить AllowedIPs для клиента '$name'. Конфиг уже перегенерирован из текущего режима маршрутизации, но индивидуальные настройки НЕ восстановлены - проверьте $AWG_DIR/${name}.conf."
+            log_error "Не удалось вычислить AllowedIPs для клиента '$name'. Конфиг уже перегенерирован из текущего режима маршрутизации, но индивидуальные настройки НЕ восстановлены - проверьте $_cdir/${name}.conf."
             _awg31_set_restore_noted "$name"
             exec {lock_fd}>&-
             unset CLIENT_PSK
@@ -6386,14 +6509,14 @@ regenerate_client() {
         # выданные до исправления, лечатся обычным regen.
         if [[ -n "$_ep_new" ]]; then
             _aip_new=$(_aip_carve_endpoints "$current_allowed_ips" "$_ep_new") || {
-                log_error "Не удалось исключить адрес сервера из AllowedIPs клиента '$name'. Конфиг уже перегенерирован из текущего режима маршрутизации, но индивидуальные настройки НЕ восстановлены - проверьте $AWG_DIR/${name}.conf."
+                log_error "Не удалось исключить адрес сервера из AllowedIPs клиента '$name'. Конфиг уже перегенерирован из текущего режима маршрутизации, но индивидуальные настройки НЕ восстановлены - проверьте $_cdir/${name}.conf."
                 _awg31_set_restore_noted "$name"
                 exec {lock_fd}>&-
                 unset CLIENT_PSK
                 return 1
             }
             if _aip_has_v4 "$current_allowed_ips" && ! _aip_has_v4 "$_aip_new"; then
-                log_error "Клиент '$name': из IPv4-маршрутов в туннель ведёт только адрес самого сервера ($_ep_new). Конфиг уже перегенерирован из текущего режима маршрутизации, но индивидуальные настройки НЕ восстановлены - проверьте $AWG_DIR/${name}.conf."
+                log_error "Клиент '$name': из IPv4-маршрутов в туннель ведёт только адрес самого сервера ($_ep_new). Конфиг уже перегенерирован из текущего режима маршрутизации, но индивидуальные настройки НЕ восстановлены - проверьте $_cdir/${name}.conf."
                 _awg31_set_restore_noted "$name"
                 exec {lock_fd}>&-
                 unset CLIENT_PSK
@@ -6413,7 +6536,7 @@ regenerate_client() {
     _dns=$(printf '%s' "$current_dns" | sed 's/[&\\/]/\\&/g')
     _ka=$(printf '%s' "$current_keepalive" | sed 's/[&\\/]/\\&/g')
     _aip=$(printf '%s' "$current_allowed_ips" | sed 's/[&\\/]/\\&/g')
-    local _client_conf="$AWG_DIR/${name}.conf"
+    local _client_conf="$_cdir/${name}.conf"
     if [[ -n "$current_dns" ]]; then
         if ! sed -i "s/^DNS = .*/DNS = ${_dns}/" "$_client_conf"; then
             log_error "Ошибка sed при записи DNS в $_client_conf"

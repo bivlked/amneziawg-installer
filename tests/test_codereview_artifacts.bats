@@ -60,8 +60,9 @@ load test_helper
         run grep -F '${png_file}.tmp.$$' "$BATS_TEST_DIRNAME/../$f"
         [ "$status" -ne 0 ] || { echo "$f still uses manual .tmp.\$\$ for QR"; false; }
         # Both QR functions must obtain tmp_png from awg_mktemp_client (the
-        # awg_mktemp flavour for client files that keeps a directory ACL, #437).
-        run grep -cE 'tmp_png=\$\(awg_mktemp_client "\$AWG_DIR"\)' "$BATS_TEST_DIRNAME/../$f"
+        # awg_mktemp flavour for client files that keeps a directory ACL, #437),
+        # in the client's own folder since 6.6.0 (D#436: $AWG_DIR or clients/).
+        run grep -cE 'tmp_png=\$\(awg_mktemp_client "\$_cdir"\)' "$BATS_TEST_DIRNAME/../$f"
         [ "$status" -eq 0 ]
         [ "$output" -ge 2 ] || { echo "$f: expected 2 awg_mktemp_client QR sites, got $output"; false; }
     done
