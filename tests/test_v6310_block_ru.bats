@@ -1519,7 +1519,8 @@ _check_names_broken() {
     manage "$1" block-ru on
     [ "$status" -eq 0 ] || { echo "$1: on: $stderr"; return 1; }
     manage "$1" check --json
-    local ok_on="$(jq -r '.ok' <<< "$output")" st_on=$status
+    local ok_on st_on=$status
+    ok_on="$(jq -r '.ok' <<< "$output")"
     [ "$ok_on" = true ] || [ "$ok_on" = false ] || { echo "$1: no ok: '$output'"; return 1; }
     # the rule is gone from FORWARD: the ban is on but does not work
     printf 'FORWARD -i awg0 -j ACCEPT
