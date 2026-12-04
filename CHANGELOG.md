@@ -12,6 +12,10 @@
 
 ## [Unreleased]
 
+## [6.7.0] - 2026-12-04
+
+**v6.7.0** - поле `dir` в `list --json` с папкой файлов клиента, а `check` и `diagnose` показывают запрет block-ru.
+
 ### Добавлено
 
 - **`manage check` и `diagnose` показывают запрет block-ru.** Если клиенты не открывают российские сайты, причина теперь видна в обычной проверке: `check` пишет, что запрет действует и сколько сетей в наборе, а включённый, но не работающий запрет называет с командой, которая его вернёт. Выключенный запрет, от которого остались правило или набор сетей, теперь назван с командой `block-ru off` и в `check`, и в `diagnose`, и в `block-ru status` (в `block-ru --json` для этого есть поле `leftover`). `diagnose` показывает и выключенный запрет. В `check --json` появилось поле `block_ru` с `enabled`, `in_force`, `networks` и `leftover`.
@@ -2489,7 +2493,8 @@ Hardening-фиксы надёжности и безопасности по ре�
 - Диагностический отчет (`--diagnostic`).
 - Полная деинсталляция (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.6.0...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.7.0...HEAD
+[6.7.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.6.0...v6.7.0
 [6.6.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.5.0...v6.6.0
 [6.5.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...v6.5.0
 [6.4.1]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...v6.4.1
