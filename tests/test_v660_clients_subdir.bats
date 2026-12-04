@@ -922,3 +922,17 @@ _t_list_dir() {
     [ "$(printf '%s' "$output" | jq '[.[] | .dir | strings] | length')" = 2 ]
 }
 @test "list --json gives each client the folder of its files: \$AWG_DIR or clients/" { _both _t_list_dir; }
+
+_t_list_dir_files_only() {
+    local s="$1"
+    _etc_layout
+    _m "$s" add alice
+    _ok
+    _sub
+    # only the QR codes and the link are left in $AWG_DIR, no .conf anywhere
+    rm -f "$A/alice.conf"
+    _m "$s" list --json
+    _ok
+    [ "$(printf '%s' "$output" | jq -r '.[] | select(.name == "alice") | .dir')" = "$A" ] || { echo "alice: $output" >&2; return 1; }
+}
+@test "list --json dir follows the files that are there, as qr and rename do, not the key, when the .conf is missing" { _both _t_list_dir_files_only; }

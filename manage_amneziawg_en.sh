@@ -2152,10 +2152,16 @@ check_server() {
     # it shows here, not only in manage block-ru. A ban that does not work is a
     # warning, the check verdict stays: the tunnel works.
     _br_paths; _br_state
+    # Leftovers: the unit is gone or disabled, but the rule or the set is alive (the
+    # rule drain failed, the unit was disabled by hand). That is not "off": clients may be cut.
+    local _c_br_left=false
+    [[ "$_br_en" != true ]] && { [[ "$_br_rule" == true ]] || (( _br_n > 0 )); } && _c_br_left=true
     if [[ "$_br_force" == true ]]; then
         log " - block-ru: clients cannot reach Russian IPv4 addresses, networks in the set: ${_br_n}."
     elif [[ "$_br_en" == true ]]; then
         log_warn " - block-ru is on but not in force: ${_br_why}"
+    elif [[ "$_c_br_left" == true ]]; then
+        log_warn " - block-ru is off, but its rule or network set is still there, clients may be unable to reach Russian addresses. To remove it fully: sudo bash $0 block-ru off"
     fi
 
     if [[ "${JSON_OUTPUT:-0}" -eq 1 ]]; then
@@ -2171,7 +2177,7 @@ check_server() {
         _c_ep=$(AWG_ENDPOINT=""; safe_load_config "$CONFIG_FILE" >/dev/null 2>&1; printf '%s' "${AWG_ENDPOINT:-}")
         [[ -n "$_c_ep" ]] && _c_jep="\"$(json_escape "$_c_ep")\""
         [[ -n "$_exit_ip" ]] && _c_jexit="\"$(json_escape "$_exit_ip")\""
-        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients,\"in_both_folders\":[$_c_jboth]},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\",\"endpoint\":$_c_jep,\"exit_ip\":$_c_jexit,\"block_ru\":{\"enabled\":$_br_en,\"in_force\":$_br_force,\"networks\":$_br_n}}"
+        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients,\"in_both_folders\":[$_c_jboth]},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\",\"endpoint\":$_c_jep,\"exit_ip\":$_c_jexit,\"block_ru\":{\"enabled\":$_br_en,\"in_force\":$_br_force,\"networks\":$_br_n,\"leftover\":$_c_br_left}}"
     fi
 
     if [[ "$ok" -eq 1 ]]; then
@@ -2777,6 +2783,10 @@ diagnose_server() {
     elif [[ "$_br_en" == true ]]; then
         _diag_line WARN "block-ru is on but not in force: ${_br_why}"
         warn=$((warn+1))
+    elif [[ "$_br_rule" == true ]] || (( _br_n > 0 )); then
+        _diag_line WARN "block-ru is off, but its rule or network set is still there: clients may be unable to reach Russian addresses"
+        echo "        Fix: sudo bash $0 block-ru off"
+        warn=$((warn+1))
     else
         _diag_line INFO "block-ru is off: Russian addresses are open to clients"
     fi
@@ -3322,7 +3332,7 @@ list_clients() {
         if [[ "$JSON_OUTPUT" -eq 1 ]]; then
             local _ip6_val="${ip6}"
             [[ "$_ip6_val" == "-" ]] && _ip6_val=""
-            json_entries+=("{\"name\":\"$(json_escape "$name")\",\"ip\":\"$(json_escape "$ip")\",\"client_ipv6\":\"$(json_escape "$_ip6_val")\",\"status\":\"$(json_escape "$st")\",\"status_code\":\"${st_code}\",\"expires_at\":${_jexp},\"expires_at_error\":${_jexp_err},\"dir\":\"$(json_escape "$_lcd")\"}")
+            json_entries+=("{\"name\":\"$(json_escape "$name")\",\"ip\":\"$(json_escape "$ip")\",\"client_ipv6\":\"$(json_escape "$_ip6_val")\",\"status\":\"$(json_escape "$st")\",\"status_code\":\"${st_code}\",\"expires_at\":${_jexp},\"expires_at_error\":${_jexp_err},\"dir\":\"$(json_escape "$(awg_client_files_dir "$name")")\"}")
         elif [[ $verbose -eq 1 ]]; then
             local ip_display
             if [[ "$ip6" != "-" ]]; then
