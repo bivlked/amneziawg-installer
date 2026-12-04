@@ -901,3 +901,24 @@ _t_bad_key() {
         [[ "$out" == *"INST=1"* && "$out" == *"LIB=1"* ]] || { echo "$s: $out"; return 1; }
     done
 }
+
+# ------------------------------------------------------------------ list --json dir (D#436, 6.7.0)
+
+_t_list_dir() {
+    local s="$1"
+    _etc_layout
+    _m "$s" add alice
+    _ok
+    _sub
+    _m "$s" add carol
+    _ok
+    _only_in "$A" alice
+    _only_in "$A/clients" carol
+    _m "$s" list --json
+    _ok
+    [ "$(printf '%s' "$output" | jq -r '.[] | select(.name == "alice") | .dir')" = "$A" ] || { echo "alice: $output" >&2; return 1; }
+    [ "$(printf '%s' "$output" | jq -r '.[] | select(.name == "carol") | .dir')" = "$A/clients" ] || { echo "carol: $output" >&2; return 1; }
+    # every entry carries the field, as a string
+    [ "$(printf '%s' "$output" | jq '[.[] | .dir | strings] | length')" = 2 ]
+}
+@test "list --json gives each client the folder of its files: \$AWG_DIR or clients/" { _both _t_list_dir; }

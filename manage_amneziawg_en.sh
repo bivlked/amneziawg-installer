@@ -3301,7 +3301,7 @@ list_clients() {
         if [[ "$JSON_OUTPUT" -eq 1 ]]; then
             local _ip6_val="${ip6}"
             [[ "$_ip6_val" == "-" ]] && _ip6_val=""
-            json_entries+=("{\"name\":\"$(json_escape "$name")\",\"ip\":\"$(json_escape "$ip")\",\"client_ipv6\":\"$(json_escape "$_ip6_val")\",\"status\":\"$(json_escape "$st")\",\"status_code\":\"${st_code}\",\"expires_at\":${_jexp},\"expires_at_error\":${_jexp_err}}")
+            json_entries+=("{\"name\":\"$(json_escape "$name")\",\"ip\":\"$(json_escape "$ip")\",\"client_ipv6\":\"$(json_escape "$_ip6_val")\",\"status\":\"$(json_escape "$st")\",\"status_code\":\"${st_code}\",\"expires_at\":${_jexp},\"expires_at_error\":${_jexp_err},\"dir\":\"$(json_escape "$_lcd")\"}")
         elif [[ $verbose -eq 1 ]]; then
             local ip_display
             if [[ "$ip6" != "-" ]]; then

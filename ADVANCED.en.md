@@ -1298,6 +1298,7 @@ Field notes:
 - `check.script_version` and `check.common_version` are the versions of `manage_amneziawg.sh` and `awg_common.sh` as `X.Y.Z` strings. A GUI or a bot uses them after a script update to see which version is installed now, without parsing `help` or file headers. The script runs only with a library of its own `X.Y` series, so a difference in the last digit is allowed.
 - `check.endpoint` is the entry address clients connect to, exactly as saved in `AWG_ENDPOINT` of `awgsetup_cfg.init` (IPv4, a host name or `[IPv6]` in brackets, no port). Without `AWG_ENDPOINT` the field is `null`: when a client is created the script then asks external services for the public IP, up to five seconds each, and `check` does not go to the network because it is polled regularly. `check.exit_ip` is the separate exit address from the SNAT rule set by `manage exit-ip`, or `null` when there is none. Both fields are in every answer of the check itself, including `ok=false` (#439).
 - `list.expires_at` is unix time as a number for a client with an expiry, or `null` for a permanent one; a canonical decimal of at most 15 digits. `list.expires_at_error` is `null` in the normal case, and `"unreadable"` means the marker exists on the server but no value could be obtained from it (empty file, corrupted content, a directory in its place, a failed read). Both fields are present in every record; see [Temporary clients](#expires-adv) for details.
+- `list.dir` is the folder that holds the client's files: `/root/awg`, or `/root/awg/clients` on a server installed with [`--clients-subdir`](#clients-subdir-adv), where an older client still has `/root/awg`. It is the same folder `regen`, `rename` and `qr` work in, so a GUI or a bot takes the `.conf`, `.png` and `.vpnuri` at `<dir>/<name>.conf` without checking both folders. The field is in every record.
 - `check.port.number` is always an integer, and `0` reads as "port unknown". A missing or empty setting is a warning and leaves `ok` alone. Any non-empty value that is not a port in 1-65535 counts as a corrupt config: `ok=false` and exit code 1. The value is normalised, so `0080` in the config comes back as `80`, and surrounding whitespace is ignored. This field alone says nothing about the live port - read it together with `port.listening`.
 
 <a id="strict-confirm-adv"></a>
@@ -2156,8 +2157,8 @@ sudo bash /root/awg/manage_amneziawg.sh list --json
 
 ```json
 [
-  {"name":"guest","ip":"10.9.9.4","client_ipv6":"","status":"Active","status_code":"active","expires_at":1788912000,"expires_at_error":null},
-  {"name":"pc","ip":"10.9.9.3","client_ipv6":"","status":"Recent","status_code":"recent","expires_at":null,"expires_at_error":null}
+  {"name":"guest","ip":"10.9.9.4","client_ipv6":"","status":"Active","status_code":"active","expires_at":1788912000,"expires_at_error":null,"dir":"/root/awg"},
+  {"name":"pc","ip":"10.9.9.3","client_ipv6":"","status":"Recent","status_code":"recent","expires_at":null,"expires_at_error":null,"dir":"/root/awg/clients"}
 ]
 ```
 

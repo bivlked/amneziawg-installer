@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`list --json` shows the folder of the client's files, the `dir` field ([D#436](https://github.com/bivlked/amneziawg-installer/discussions/436), asked by @dima-bzz).** Every record now has `dir`: `/root/awg`, or `/root/awg/clients` on a server with `--clients-subdir`. It is the same folder `regen`, `rename` and `qr` work in, so a GUI or a bot no longer has to check both folders to find a client's `.conf`. The other fields of the answer are unchanged.
+
 ## [6.6.0] - 2026-12-02
 
 **v6.6.0** - the installer flag `--clients-subdir` puts client files into a separate folder, `/root/awg/clients`.
