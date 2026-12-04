@@ -2107,6 +2107,16 @@ check_server() {
         log_warn "Файлы клиентов лежат и в $AWG_DIR, и в $AWG_DIR/clients: ${_c_both[*]}. Оставьте по одной копии: пока их две, regen, modify, rename и backup отказывают."
     fi
 
+    # Запрет block-ru (D#418): при жалобе «российский сайт не открывается» он виден
+    # здесь, а не только в manage block-ru. Не действующий запрет - предупреждение,
+    # вердикт check не меняется: туннель работает.
+    _br_paths; _br_state
+    if [[ "$_br_force" == true ]]; then
+        log " - block-ru: клиентам закрыт выход на российские IPv4-адреса, сетей в наборе: ${_br_n}."
+    elif [[ "$_br_en" == true ]]; then
+        log_warn " - block-ru включён, но не действует: ${_br_why}"
+    fi
+
     if [[ "${JSON_OUTPUT:-0}" -eq 1 ]]; then
         local _c_clients _jok=false _c_ep _c_jep=null _c_jexit=null
         _c_clients=$(grep -c '^\[Peer\]' "$SERVER_CONF_FILE" 2>/dev/null) || _c_clients=0
@@ -2119,7 +2129,7 @@ check_server() {
         _c_ep=$(AWG_ENDPOINT=""; safe_load_config "$CONFIG_FILE" >/dev/null 2>&1; printf '%s' "${AWG_ENDPOINT:-}")
         [[ -n "$_c_ep" ]] && _c_jep="\"$(json_escape "$_c_ep")\""
         [[ -n "$_exit_ip" ]] && _c_jexit="\"$(json_escape "$_exit_ip")\""
-        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients,\"in_both_folders\":[$_c_jboth]},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\",\"endpoint\":$_c_jep,\"exit_ip\":$_c_jexit}"
+        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients,\"in_both_folders\":[$_c_jboth]},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\",\"endpoint\":$_c_jep,\"exit_ip\":$_c_jexit,\"block_ru\":{\"enabled\":$_br_en,\"in_force\":$_br_force,\"networks\":$_br_n}}"
     fi
 
     if [[ "$ok" -eq 1 ]]; then
@@ -2712,6 +2722,17 @@ diagnose_server() {
         _diag_line FAIL "Сервис awg-quick@awg0 НЕактивен"
         echo "        Fix: sudo systemctl start awg-quick@awg0"
         fail=$((fail+1))
+    fi
+
+    # 2a. Запрет block-ru (D#418): клиенты не открывают российские сайты нарочно.
+    _br_paths; _br_state
+    if [[ "$_br_force" == true ]]; then
+        _diag_line INFO "block-ru: клиентам закрыт выход на российские IPv4-адреса, сетей в наборе: ${_br_n} (выключить: sudo bash $0 block-ru off)"
+    elif [[ "$_br_en" == true ]]; then
+        _diag_line WARN "block-ru включён, но не действует: ${_br_why}"
+        warn=$((warn+1))
+    else
+        _diag_line INFO "block-ru выключен: российские адреса клиентам открыты"
     fi
 
     # 3. Interface awg0 UP

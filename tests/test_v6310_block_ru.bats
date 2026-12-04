@@ -1494,3 +1494,39 @@ _apply_empty_no_early_rule() {
 @test "helper apply: no set in memory - no rule until the list loads" {
     each_manage _apply_empty_no_early_rule
 }
+
+# ---------- check and diagnose show the state (6.7.0) ----------
+
+_check_shows() {
+    manage "$1" check --json
+    [ "$(jq -r '.command' <<< "$output")" = "check" ] || { echo "$1: no check json: '$output' $stderr"; return 1; }
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":false,"in_force":false,"networks":0}' ] || { echo "$1: off: '$output'"; return 1; }
+    manage "$1" block-ru on
+    [ "$status" -eq 0 ] || { echo "$1: on: $stderr"; return 1; }
+    manage "$1" check --json
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":true,"in_force":true,"networks":1200}' ] || { echo "$1: on: '$output'"; return 1; }
+    manage "$1" check
+    [[ "$output$stderr" == *block-ru*1200* ]] || { echo "$1: check text: $output $stderr"; return 1; }
+    manage "$1" diagnose
+    [[ "$output$stderr" == *block-ru*1200* ]] || { echo "$1: diagnose text: $output $stderr"; return 1; }
+}
+@test "check and diagnose show block-ru: off, then on with the number of networks, also in check --json" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _check_shows
+}
+
+_check_names_broken() {
+    manage "$1" block-ru on
+    [ "$status" -eq 0 ] || { echo "$1: on: $stderr"; return 1; }
+    # the rule is gone from FORWARD: the ban is on but does not work
+    printf 'FORWARD -i awg0 -j ACCEPT
+' > "$CALLS.fw"
+    manage "$1" check --json
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":true,"in_force":false,"networks":1200}' ] || { echo "$1: '$output'"; return 1; }
+    manage "$1" check
+    [[ "$stderr" == *block-ru*"restart awg-block-ru"* ]] || { echo "$1: check text: $output $stderr"; return 1; }
+}
+@test "check names a block-ru that is on but not in force, with the command to bring it back" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _check_names_broken
+}
