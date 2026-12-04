@@ -105,6 +105,7 @@ _run_check() {
         # the user namespace warning reads /proc, /sys and /lib/modules; its own tests are in
         # test_userns_module_warning.bats
         awg_userns_module_warn() { :; }
+        _br_paths() { :; }; _br_state() { _br_en=false; _br_force=false; _br_n=0; _br_why=""; }  # block-ru: own tests in test_v6310_block_ru.bats
         JSON_OUTPUT=1
         _JSON_EMITTED=0
         '"$(awk '/^_sanitize_port\(\) \{/,/^\}/' "$common_src")"'
@@ -184,6 +185,7 @@ _run_check() {
             set -o pipefail
             log() { :; }; log_warn() { :; }; log_error() { :; }; log_debug() { :; }
             safe_load_config() { return 0; }; awg_size_collision_warn() { :; }; awg_userns_module_warn() { :; }
+            _br_paths() { :; }; _br_state() { _br_en=false; _br_force=false; _br_n=0; _br_why=""; }  # block-ru: own tests in test_v6310_block_ru.bats
             JSON_OUTPUT=1
             _JSON_EMITTED=0
             '"$(awk '/^_sanitize_port\(\) \{/,/^\}/' "$BATS_TEST_DIRNAME/../awg_common.sh")"'
