@@ -90,7 +90,7 @@ _run() {
         _JSON_EMITTED=0
         NO_COLOR=1
         CLI_CARRIER=""
-        _br_paths() { :; }; _br_state() { _br_en=false; _br_force=false; _br_n=0; _br_why=""; }  # block-ru: own tests in test_v6310_block_ru.bats
+        _br_paths() { :; }; _br_state() { _br_en=false; _br_force=false; _br_set=false; _br_rule=false; _br_n=0; _br_why=""; }  # block-ru: own tests in test_v6310_block_ru.bats
         for f in _json_utf8_sanitize json_escape json_out _port_read_listen _port_init_raw _server_port_resolve _port_is_random _port_shown _server_port_drift_text check_server show_awg_status \
                  _diagnose_carrier_known _diagnose_carrier_list _diag_line _diag_cps_guard diagnose_server; do
             eval "$(awk "/^${f}\\(\\) \\{/,/^\\}/" "$2")"

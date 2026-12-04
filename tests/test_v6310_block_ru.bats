@@ -1518,11 +1518,16 @@ _check_shows() {
 _check_names_broken() {
     manage "$1" block-ru on
     [ "$status" -eq 0 ] || { echo "$1: on: $stderr"; return 1; }
+    manage "$1" check --json
+    local ok_on="$(jq -r '.ok' <<< "$output")" st_on=$status
+    [ "$ok_on" = true ] || [ "$ok_on" = false ] || { echo "$1: no ok: '$output'"; return 1; }
     # the rule is gone from FORWARD: the ban is on but does not work
     printf 'FORWARD -i awg0 -j ACCEPT
 ' > "$CALLS.fw"
     manage "$1" check --json
     [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":true,"in_force":false,"networks":1200,"leftover":false}' ] || { echo "$1: '$output'"; return 1; }
+    # a broken ban is a warning only: check's verdict and exit code stay as they were
+    [ "$(jq -r '.ok' <<< "$output")" = "$ok_on" ] && [ "$status" -eq "$st_on" ] || { echo "$1: verdict moved: ok_on=$ok_on st_on=$st_on now '$output' $status"; return 1; }
     manage "$1" check
     [[ "$stderr" == *block-ru*"restart awg-block-ru"* ]] || { echo "$1: check text: $output $stderr"; return 1; }
 }
@@ -1559,4 +1564,17 @@ _diagnose_off_line() {
 @test "diagnose says block-ru is off on a server without it, check --json has leftover false" {
     command -v jq >/dev/null || skip "jq not available"
     each_manage _diagnose_off_line
+}
+
+_leftover_empty_set() {
+    # only an empty set is left (ipset flush, then a failed destroy): still a leftover
+    mkdir -p "$CALLS.sets"; : > "$CALLS.sets/awg_block_ru"
+    manage "$1" check --json
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":false,"in_force":false,"networks":0,"leftover":true}' ] || { echo "$1: '$output'"; return 1; }
+    manage "$1" diagnose
+    [[ "$output$stderr" == *block-ru*"block-ru off"* ]] || { echo "$1: diagnose: $output $stderr"; return 1; }
+}
+@test "an empty block-ru set left behind is a leftover too, not an off ban" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _leftover_empty_set
 }

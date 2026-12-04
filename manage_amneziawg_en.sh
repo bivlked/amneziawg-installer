@@ -2155,7 +2155,7 @@ check_server() {
     # Leftovers: the unit is gone or disabled, but the rule or the set is alive (the
     # rule drain failed, the unit was disabled by hand). That is not "off": clients may be cut.
     local _c_br_left=false
-    [[ "$_br_en" != true ]] && { [[ "$_br_rule" == true ]] || (( _br_n > 0 )); } && _c_br_left=true
+    [[ "$_br_en" != true ]] && { [[ "$_br_rule" == true ]] || [[ "$_br_set" == true ]]; } && _c_br_left=true
     if [[ "$_br_force" == true ]]; then
         log " - block-ru: clients cannot reach Russian IPv4 addresses, networks in the set: ${_br_n}."
     elif [[ "$_br_en" == true ]]; then
@@ -2783,7 +2783,7 @@ diagnose_server() {
     elif [[ "$_br_en" == true ]]; then
         _diag_line WARN "block-ru is on but not in force: ${_br_why}"
         warn=$((warn+1))
-    elif [[ "$_br_rule" == true ]] || (( _br_n > 0 )); then
+    elif [[ "$_br_rule" == true ]] || [[ "$_br_set" == true ]]; then
         _diag_line WARN "block-ru is off, but its rule or network set is still there: clients may be unable to reach Russian addresses"
         echo "        Fix: sudo bash $0 block-ru off"
         warn=$((warn+1))
@@ -4603,7 +4603,8 @@ _br_rule_first() {
 # The block is in force only when all hold at once: the unit is enabled and
 # running, the rule is there and first, the set is not empty.
 _br_state() {
-    _br_en=false; _br_act=false; _br_rule=false; _br_first=false; _br_force=false; _br_n=0; _br_why=""
+    local _br_l
+    _br_en=false; _br_act=false; _br_rule=false; _br_first=false; _br_force=false; _br_set=false; _br_n=0; _br_why=""
     if [[ -f "$_BR_UNIT_FILE" ]] && systemctl is-enabled "$_BR_UNIT" > /dev/null 2>&1; then _br_en=true; fi
     if systemctl is-active --quiet "$_BR_UNIT" 2> /dev/null; then _br_act=true; fi
     # shellcheck disable=SC2046  # the rule is split into words on purpose
@@ -4612,7 +4613,10 @@ _br_state() {
     # Harmless rules above it do no harm (_br_rule_inert).
     if [[ "$_br_rule" == true ]] && _br_rule_first; then _br_first=true; fi
     if command -v ipset > /dev/null 2>&1; then
-        _br_n=$(ipset list "$_BR_SET" 2> /dev/null | awk -F': ' '/^Number of entries/ {print $2; exit}')
+        if _br_l=$(ipset list "$_BR_SET" 2> /dev/null); then
+            _br_set=true
+            _br_n=$(awk -F': ' '/^Number of entries/ {print $2; exit}' <<< "$_br_l")
+        fi
     fi
     [[ "$_br_n" =~ ^[0-9]+$ ]] || _br_n=0
     if [[ "$_br_en" != true ]]; then
