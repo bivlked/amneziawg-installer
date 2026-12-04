@@ -2152,15 +2152,11 @@ check_server() {
     # it shows here, not only in manage block-ru. A ban that does not work is a
     # warning, the check verdict stays: the tunnel works.
     _br_paths; _br_state
-    # Leftovers: the unit is gone or disabled, but the rule or the set is alive (the
-    # rule drain failed, the unit was disabled by hand). That is not "off": clients may be cut.
-    local _c_br_left=false
-    [[ "$_br_en" != true ]] && { [[ "$_br_rule" == true ]] || [[ "$_br_set" == true ]]; } && _c_br_left=true
     if [[ "$_br_force" == true ]]; then
         log " - block-ru: clients cannot reach Russian IPv4 addresses, networks in the set: ${_br_n}."
     elif [[ "$_br_en" == true ]]; then
         log_warn " - block-ru is on but not in force: ${_br_why}"
-    elif [[ "$_c_br_left" == true ]]; then
+    elif [[ "$_br_left" == true ]]; then
         log_warn " - block-ru is off, but its rule or network set is still there, clients may be unable to reach Russian addresses. To remove it fully: sudo bash $0 block-ru off"
     fi
 
@@ -2177,7 +2173,7 @@ check_server() {
         _c_ep=$(AWG_ENDPOINT=""; safe_load_config "$CONFIG_FILE" >/dev/null 2>&1; printf '%s' "${AWG_ENDPOINT:-}")
         [[ -n "$_c_ep" ]] && _c_jep="\"$(json_escape "$_c_ep")\""
         [[ -n "$_exit_ip" ]] && _c_jexit="\"$(json_escape "$_exit_ip")\""
-        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients,\"in_both_folders\":[$_c_jboth]},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\",\"endpoint\":$_c_jep,\"exit_ip\":$_c_jexit,\"block_ru\":{\"enabled\":$_br_en,\"in_force\":$_br_force,\"networks\":$_br_n,\"leftover\":$_c_br_left}}"
+        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients,\"in_both_folders\":[$_c_jboth]},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\",\"endpoint\":$_c_jep,\"exit_ip\":$_c_jexit,\"block_ru\":{\"enabled\":$_br_en,\"in_force\":$_br_force,\"networks\":$_br_n,\"leftover\":$_br_left}}"
     fi
 
     if [[ "$ok" -eq 1 ]]; then
@@ -2783,7 +2779,7 @@ diagnose_server() {
     elif [[ "$_br_en" == true ]]; then
         _diag_line WARN "block-ru is on but not in force: ${_br_why}"
         warn=$((warn+1))
-    elif [[ "$_br_rule" == true ]] || [[ "$_br_set" == true ]]; then
+    elif [[ "$_br_left" == true ]]; then
         _diag_line WARN "block-ru is off, but its rule or network set is still there: clients may be unable to reach Russian addresses"
         echo "        Fix: sudo bash $0 block-ru off"
         warn=$((warn+1))
@@ -4598,13 +4594,14 @@ _br_rule_first() {
     return 1
 }
 
-# Sets _br_en, _br_act, _br_rule, _br_first, _br_force (true/false), _br_n
+# Sets _br_en, _br_act, _br_rule, _br_first, _br_force, _br_set (the set exists),
+# _br_left (the block is off but its rule or set is still there) (true/false), _br_n
 # (networks in the set) and _br_why (why an enabled block is not in force).
 # The block is in force only when all hold at once: the unit is enabled and
 # running, the rule is there and first, the set is not empty.
 _br_state() {
     local _br_l
-    _br_en=false; _br_act=false; _br_rule=false; _br_first=false; _br_force=false; _br_set=false; _br_n=0; _br_why=""
+    _br_en=false; _br_act=false; _br_rule=false; _br_first=false; _br_force=false; _br_set=false; _br_left=false; _br_n=0; _br_why=""
     if [[ -f "$_BR_UNIT_FILE" ]] && systemctl is-enabled "$_BR_UNIT" > /dev/null 2>&1; then _br_en=true; fi
     if systemctl is-active --quiet "$_BR_UNIT" 2> /dev/null; then _br_act=true; fi
     # shellcheck disable=SC2046  # the rule is split into words on purpose
@@ -4620,6 +4617,7 @@ _br_state() {
     fi
     [[ "$_br_n" =~ ^[0-9]+$ ]] || _br_n=0
     if [[ "$_br_en" != true ]]; then
+        { [[ "$_br_rule" == true ]] || [[ "$_br_set" == true ]]; } && _br_left=true
         return 0
     elif ! systemctl is-active --quiet awg-quick@awg0 2> /dev/null; then
         _br_why="the awg-quick@awg0 service is stopped, the block comes up with it (sudo systemctl start awg-quick@awg0)"
@@ -4638,7 +4636,7 @@ _br_state() {
     fi
 }
 _br_json() {
-    json_out "{\"command\":\"block-ru\",\"ok\":true,\"enabled\":${_br_en},\"in_force\":${_br_force},\"active\":${_br_act},\"rule\":${_br_rule},\"rule_first\":${_br_first},\"networks\":${_br_n},\"changed\":$1}"
+    json_out "{\"command\":\"block-ru\",\"ok\":true,\"enabled\":${_br_en},\"in_force\":${_br_force},\"active\":${_br_act},\"rule\":${_br_rule},\"rule_first\":${_br_first},\"networks\":${_br_n},\"leftover\":${_br_left},\"changed\":$1}"
 }
 
 _block_ru_status() {
@@ -4647,6 +4645,8 @@ _block_ru_status() {
         log "Client access to Russian addresses: blocked and in force, networks in the set: ${_br_n}."
     elif [[ "$_br_en" == true ]]; then
         log_warn "The block of Russian addresses is on but NOT in force: ${_br_why}"
+    elif [[ "$_br_left" == true ]]; then
+        log_warn "The block of Russian addresses is off, but its rule or network set is still there: clients may be unable to reach Russian addresses. To remove it fully: sudo bash $0 block-ru off"
     else
         log "Client access to Russian addresses: not blocked (to block: manage block-ru on)."
     fi

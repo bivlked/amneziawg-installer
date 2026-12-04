@@ -1579,3 +1579,21 @@ _leftover_empty_set() {
     command -v jq >/dev/null || skip "jq not available"
     each_manage _leftover_empty_set
 }
+
+_status_names_leftover() {
+    # block-ru status on leftovers points at block-ru off, not at block-ru on
+    printf '%s\n' "$RULE" > "$CALLS.fw"
+    manage "$1" block-ru status --json
+    [ "$(jq -r '.leftover' <<< "$output")" = true ] || { echo "$1: '$output'"; return 1; }
+    [ "$(jq -r '.enabled' <<< "$output")" = false ] || { echo "$1: '$output'"; return 1; }
+    manage "$1" block-ru status
+    [[ "$stderr" == *"block-ru off"* ]] || { echo "$1: status text: $output $stderr"; return 1; }
+    [[ "$output$stderr" != *"block-ru on"* ]] || { echo "$1: status sends to block-ru on: $output $stderr"; return 1; }
+    rm -f "$CALLS.fw"
+    manage "$1" block-ru status --json
+    [ "$(jq -r '.leftover' <<< "$output")" = false ] || { echo "$1: clean: '$output'"; return 1; }
+}
+@test "block-ru status names a rule left behind with block-ru off and leftover true in --json" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _status_names_leftover
+}

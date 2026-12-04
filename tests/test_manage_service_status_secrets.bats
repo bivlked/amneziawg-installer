@@ -120,7 +120,7 @@ _run_check() {
         eval "$(awk "/^_port_is_random\\(\\) \\{/,/^\\}/" "$2")"
         eval "$(awk "/^_port_shown\\(\\) \\{/,/^\\}/" "$2")"
         eval "$(awk "/^_server_port_drift_text\\(\\) \\{/,/^\\}/" "$2")"
-        _br_paths() { :; }; _br_state() { _br_en=false; _br_force=false; _br_set=false; _br_rule=false; _br_n=0; _br_why=""; }  # block-ru: own tests in test_v6310_block_ru.bats
+        _br_paths() { :; }; _br_state() { _br_en=false; _br_force=false; _br_set=false; _br_left=false; _br_rule=false; _br_n=0; _br_why=""; }  # block-ru: own tests in test_v6310_block_ru.bats
         eval "$(awk "/^check_server\\(\\) \\{/,/^\\}/" "$2")"
         check_server 2>"$3"
     ' _ "$common" "$src" "$BATS_TEST_TMPDIR/stderr-$rc-$json"

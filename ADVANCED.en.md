@@ -2366,7 +2366,7 @@ The list comes from ipdeny.com; when that site is down, from [ipverse/country-ip
 - IPv6. The list is IPv4 only. With a regular install client IPv6 goes into the tunnel and is dropped there; with `--allow-ipv6-tunnel` Russian IPv6 addresses stay open, and the command warns about that too.
 - Cascade. If this server sends client traffic to Russia directly under the [CASCADE.en.md](CASCADE.en.md) scheme, the block rejects it.
 
-`block-ru --json` returns the fields `enabled`, `in_force`, `active`, `rule`, `rule_first`, `networks` and `changed`. The one that matters is `in_force`: the block is in force only when the unit is enabled and running, the rule is first in FORWARD and the set is not empty. When the block is on but not in force, `block-ru` with no argument names the reason and the command that brings it back. The state of the block is also in the `--diagnostic` report, and uninstalling with the installer removes the unit, the cron file and the set.
+`block-ru --json` returns the fields `enabled`, `in_force`, `active`, `rule`, `rule_first`, `networks`, `leftover` (the block is off but its rule or network set is still there; `block-ru off` removes it fully) and `changed`. The one that matters is `in_force`: the block is in force only when the unit is enabled and running, the rule is first in FORWARD and the set is not empty. When the block is on but not in force, `block-ru` with no argument names the reason and the command that brings it back. The state of the block is also in the `--diagnostic` report, and uninstalling with the installer removes the unit, the cron file and the set.
 
 ---
 <a id="active-probing-adv"></a>

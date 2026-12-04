@@ -107,10 +107,10 @@ _run_check() {
         awg_userns_module_warn() { :; }
         _br_paths() { :; }  # block-ru: own tests in test_v6310_block_ru.bats; here only its effect on the verdict
         _br_state() {
-            _br_en=false; _br_force=false; _br_set=false; _br_rule=false; _br_n=0; _br_why=""
+            _br_en=false; _br_force=false; _br_set=false; _br_left=false; _br_rule=false; _br_n=0; _br_why=""
             case "${_BR_UNDER_TEST:-}" in
                 broken) _br_en=true; _br_rule=true; _br_set=true; _br_n=5; _br_why="test" ;;
-                left)   _br_rule=true; _br_set=true; _br_n=5 ;;
+                left)   _br_rule=true; _br_set=true; _br_left=true; _br_n=5 ;;
             esac
         }
         JSON_OUTPUT=1
@@ -192,7 +192,7 @@ _run_check() {
             set -o pipefail
             log() { :; }; log_warn() { :; }; log_error() { :; }; log_debug() { :; }
             safe_load_config() { return 0; }; awg_size_collision_warn() { :; }; awg_userns_module_warn() { :; }
-            _br_paths() { :; }; _br_state() { _br_en=false; _br_force=false; _br_set=false; _br_rule=false; _br_n=0; _br_why=""; }  # block-ru: own tests in test_v6310_block_ru.bats
+            _br_paths() { :; }; _br_state() { _br_en=false; _br_force=false; _br_set=false; _br_left=false; _br_rule=false; _br_n=0; _br_why=""; }  # block-ru: own tests in test_v6310_block_ru.bats
             JSON_OUTPUT=1
             _JSON_EMITTED=0
             '"$(awk '/^_sanitize_port\(\) \{/,/^\}/' "$BATS_TEST_DIRNAME/../awg_common.sh")"'

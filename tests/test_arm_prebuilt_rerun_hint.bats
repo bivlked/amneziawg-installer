@@ -175,7 +175,7 @@ _check_text() {
         log() { echo "LOG: $*"; }; log_warn() { echo "WARN: $*"; }; log_error() { echo "ERR: $*"; }; log_debug() { :; }
         safe_load_config() { AWG_PORT=39743; return 0; }
         awg_size_collision_warn() { :; }; awg_userns_module_warn() { :; }
-        _br_paths() { :; }; _br_state() { _br_en=false; _br_force=false; _br_set=false; _br_rule=false; _br_n=0; _br_why=""; }  # block-ru: own tests in test_v6310_block_ru.bats
+        _br_paths() { :; }; _br_state() { _br_en=false; _br_force=false; _br_set=false; _br_left=false; _br_rule=false; _br_n=0; _br_why=""; }  # block-ru: own tests in test_v6310_block_ru.bats
         JSON_OUTPUT=0; _JSON_EMITTED=0
         for f in _sanitize_port awg_module_version awg_installed_protocol _awg_generation_from_init _mask_report_secrets awg_prebuilt_needs_rerun awg_prebuilt_rerun_hint; do
             eval "$(awk "/^$f\\(\\) \\{/,/^\\}/" "$2")"

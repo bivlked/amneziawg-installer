@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **`manage check` and `diagnose` show the block-ru ban.** When clients cannot open Russian sites, the reason now shows in the ordinary check: `check` says the ban is in force and how many networks the set holds, and names a ban that is on but does not work, with the command that brings it back. An off ban that left its rule or network set behind is named too, with `block-ru off`. `diagnose` shows an off ban too. `check --json` has a new `block_ru` field with `enabled`, `in_force`, `networks` and `leftover`.
+- **`manage check` and `diagnose` show the block-ru ban.** When clients cannot open Russian sites, the reason now shows in the ordinary check: `check` says the ban is in force and how many networks the set holds, and names a ban that is on but does not work, with the command that brings it back. An off ban that left its rule or network set behind is now named with `block-ru off` in `check`, `diagnose` and `block-ru status` (`block-ru --json` has a `leftover` field for it). `diagnose` shows an off ban too. `check --json` has a new `block_ru` field with `enabled`, `in_force`, `networks` and `leftover`.
 - **`list --json` shows the folder of the client's files, the `dir` field ([D#436](https://github.com/bivlked/amneziawg-installer/discussions/436), asked by @dima-bzz).** Every record now has `dir`: `/root/awg`, or `/root/awg/clients` on a server with `--clients-subdir`. It is the folder where the client's files really are, the same place `rename` and `qr` find them, so a GUI or a bot no longer has to check both folders to find a client's `.conf`. The other fields of the answer are unchanged.
 
 ## [6.6.0] - 2026-12-02
