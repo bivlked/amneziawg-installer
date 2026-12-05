@@ -9,7 +9,7 @@ fi
 # Скрипт для установки и настройки AmneziaWG 3.x (3.1 по умолчанию; 2.0 по флагу, а также на ядрах старее 6.7 и на 32-битном ARM) на Ubuntu/Debian серверах
 # Автор: @bivlked
 # Версия: 6.7.0
-# Дата: 2026-12-04
+# Дата: 2026-12-05
 # Репозиторий: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
@@ -69,8 +69,8 @@ MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
 # Проверяются в step5_download_scripts() после curl.
 # Если AWG_BRANCH переопределён (не v$SCRIPT_VERSION), проверка пропускается.
 # Формат: sha256sum output (hex, 64 chars).
-COMMON_SCRIPT_SHA256="36c69aa5ade16b5921bef237ef55543960bbc337c659337e9fc5d7b12388f4ad"
-MANAGE_SCRIPT_SHA256="3b7c49a4776e3d28e175c7c30130ec7cdcd945491287c9dda9206687fe177f0d"
+COMMON_SCRIPT_SHA256="fee8fd71b6d9eb730781061b6786aa13812f6171a6b26d6ebfc61d4c8be1cdb4"
+MANAGE_SCRIPT_SHA256="038303995e7a1335e09bd90d1c4c91e20a00af058b2410c9c7e3959558ab96f4"
 
 # Пин модуля для ядер старее 6.7 без готового пакета (H0, 31 jul 2026). Модуль
 # из PPA там не используется (см. _kernel_supports_awg3): модуль собирается из

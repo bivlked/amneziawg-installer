@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [6.7.0] - 2026-12-04
+## [6.7.0] - 2026-12-05
 
 **v6.7.0** - `list --json` gets a `dir` field with the folder of the client's files, and `check` and `diagnose` show the block-ru ban.
 
