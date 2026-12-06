@@ -12,6 +12,15 @@
 
 ## [Unreleased]
 
+## [6.7.0] - 2026-12-06
+
+**v6.7.0** - поле `dir` в `list --json` с папкой файлов клиента, а `check` и `diagnose` показывают запрет block-ru.
+
+### Добавлено
+
+- **`manage check` и `diagnose` показывают запрет block-ru.** Если клиенты не открывают российские сайты, причина теперь видна в обычной проверке: `check` пишет, что запрет действует и сколько сетей в наборе, а включённый, но не работающий запрет называет с командой, которая его вернёт. Выключенный запрет, от которого остались правило или набор сетей, теперь назван с командой `block-ru off` и в `check`, и в `diagnose`, и в `block-ru status` (в `block-ru --json` для этого есть поле `leftover`). `diagnose` показывает и выключенный запрет. В `check --json` появилось поле `block_ru` с `enabled`, `in_force`, `networks` и `leftover`.
+- **`list --json` показывает папку файлов клиента, поле `dir` ([D#436](https://github.com/bivlked/amneziawg-installer/discussions/436), просьба @dima-bzz).** В каждой записи теперь есть `dir`: `/root/awg` или `/root/awg/clients` на сервере с `--clients-subdir`. Это папка, где файлы клиента действительно лежат, там же их находят `rename` и `qr`, так что GUI и боту больше не нужно проверять обе папки, чтобы найти `.conf` клиента. Остальные поля ответа не изменились.
+
 ## [6.6.0] - 2026-12-02
 
 **v6.6.0** - флаг установщика `--clients-subdir` кладёт файлы клиентов в отдельную папку `/root/awg/clients`.
@@ -2484,7 +2493,8 @@ Hardening-фиксы надёжности и безопасности по ре�
 - Диагностический отчет (`--diagnostic`).
 - Полная деинсталляция (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.6.0...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.7.0...HEAD
+[6.7.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.6.0...v6.7.0
 [6.6.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.5.0...v6.6.0
 [6.5.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...v6.5.0
 [6.4.1]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.0...v6.4.1

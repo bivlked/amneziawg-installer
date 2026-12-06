@@ -105,6 +105,14 @@ _run_check() {
         # the user namespace warning reads /proc, /sys and /lib/modules; its own tests are in
         # test_userns_module_warning.bats
         awg_userns_module_warn() { :; }
+        _br_paths() { :; }  # block-ru: own tests in test_v6310_block_ru.bats; here only its effect on the verdict
+        _br_state() {
+            _br_en=false; _br_force=false; _br_set=false; _br_left=false; _br_rule=false; _br_n=0; _br_why=""
+            case "${_BR_UNDER_TEST:-}" in
+                broken) _br_en=true; _br_rule=true; _br_set=true; _br_n=5; _br_why="test" ;;
+                left)   _br_rule=true; _br_set=true; _br_left=true; _br_n=5 ;;
+            esac
+        }
         JSON_OUTPUT=1
         _JSON_EMITTED=0
         '"$(awk '/^_sanitize_port\(\) \{/,/^\}/' "$common_src")"'
@@ -184,6 +192,7 @@ _run_check() {
             set -o pipefail
             log() { :; }; log_warn() { :; }; log_error() { :; }; log_debug() { :; }
             safe_load_config() { return 0; }; awg_size_collision_warn() { :; }; awg_userns_module_warn() { :; }
+            _br_paths() { :; }; _br_state() { _br_en=false; _br_force=false; _br_set=false; _br_left=false; _br_rule=false; _br_n=0; _br_why=""; }  # block-ru: own tests in test_v6310_block_ru.bats
             JSON_OUTPUT=1
             _JSON_EMITTED=0
             '"$(awk '/^_sanitize_port\(\) \{/,/^\}/' "$BATS_TEST_DIRNAME/../awg_common.sh")"'
@@ -225,4 +234,18 @@ _run_check() {
     run _run_check "39743" "$en"
     [ "$status" -eq 0 ]
     printf '%s' "$output" | jq -e '.ok == true and .port.number == 39743' >/dev/null
+}
+
+@test "check --json: a block-ru warning (broken or leftover) leaves ok=true and exit 0 on a healthy server, RU and EN" {
+    require_jq
+    local en="$BATS_TEST_DIRNAME/../manage_amneziawg_en.sh" s b want
+    for s in "" "$en"; do
+        for b in broken left; do
+            [[ $b == broken ]] && want='{"enabled":true,"in_force":false,"networks":5,"leftover":false}'                 || want='{"enabled":false,"in_force":false,"networks":5,"leftover":true}'
+            _BR_UNDER_TEST=$b run _run_check "39743" $s
+            [ "$status" -eq 0 ] || { echo "$b ${s:-ru}: status $status: $output"; return 1; }
+            printf '%s' "$output" | jq -e '.ok == true' >/dev/null || { echo "$b ${s:-ru}: $output"; return 1; }
+            [ "$(printf '%s' "$output" | jq -c '.block_ru')" = "$want" ] || { echo "$b ${s:-ru}: $output"; return 1; }
+        done
+    done
 }

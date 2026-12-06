@@ -1494,3 +1494,106 @@ _apply_empty_no_early_rule() {
 @test "helper apply: no set in memory - no rule until the list loads" {
     each_manage _apply_empty_no_early_rule
 }
+
+# ---------- check and diagnose show the state (6.7.0) ----------
+
+_check_shows() {
+    manage "$1" check --json
+    [ "$(jq -r '.command' <<< "$output")" = "check" ] || { echo "$1: no check json: '$output' $stderr"; return 1; }
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":false,"in_force":false,"networks":0,"leftover":false}' ] || { echo "$1: off: '$output'"; return 1; }
+    manage "$1" block-ru on
+    [ "$status" -eq 0 ] || { echo "$1: on: $stderr"; return 1; }
+    manage "$1" check --json
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":true,"in_force":true,"networks":1200,"leftover":false}' ] || { echo "$1: on: '$output'"; return 1; }
+    manage "$1" check
+    [[ "$output$stderr" == *block-ru*1200* ]] || { echo "$1: check text: $output $stderr"; return 1; }
+    manage "$1" diagnose
+    [[ "$output$stderr" == *block-ru*1200* ]] || { echo "$1: diagnose text: $output $stderr"; return 1; }
+}
+@test "check and diagnose show block-ru: off, then on with the number of networks, also in check --json" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _check_shows
+}
+
+_check_names_broken() {
+    manage "$1" block-ru on
+    [ "$status" -eq 0 ] || { echo "$1: on: $stderr"; return 1; }
+    manage "$1" check --json
+    local ok_on st_on=$status
+    ok_on="$(jq -r '.ok' <<< "$output")"
+    [ "$ok_on" = true ] || [ "$ok_on" = false ] || { echo "$1: no ok: '$output'"; return 1; }
+    # the rule is gone from FORWARD: the ban is on but does not work
+    printf 'FORWARD -i awg0 -j ACCEPT
+' > "$CALLS.fw"
+    manage "$1" check --json
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":true,"in_force":false,"networks":1200,"leftover":false}' ] || { echo "$1: '$output'"; return 1; }
+    # a broken ban is a warning only: check's verdict and exit code stay as they were
+    [ "$(jq -r '.ok' <<< "$output")" = "$ok_on" ] && [ "$status" -eq "$st_on" ] || { echo "$1: verdict moved: ok_on=$ok_on st_on=$st_on now '$output' $status"; return 1; }
+    manage "$1" check
+    [[ "$stderr" == *block-ru*"restart awg-block-ru"* ]] || { echo "$1: check text: $output $stderr"; return 1; }
+}
+@test "check names a block-ru that is on but not in force, with the command to bring it back" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _check_names_broken
+}
+
+_leftover_named() {
+    # the unit and helper are gone, the rule still rejects clients (a failed drain, or
+    # a hand-disabled unit): neither check nor diagnose may call the ban off
+    printf '%s\n' "$RULE" > "$CALLS.fw"
+    manage "$1" check --json
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":false,"in_force":false,"networks":0,"leftover":true}' ] || { echo "$1: '$output'"; return 1; }
+    manage "$1" check
+    [[ "$stderr" == *block-ru*"block-ru off"* ]] || { echo "$1: check text: $output $stderr"; return 1; }
+    manage "$1" diagnose
+    [[ "$output$stderr" == *block-ru*"block-ru off"* ]] || { echo "$1: diagnose: $output $stderr"; return 1; }
+    [[ "$output$stderr" != *"block-ru выключен: российские адреса клиентам открыты"* && "$output$stderr" != *"block-ru is off: Russian addresses are open"* ]] \
+        || { echo "$1: diagnose calls a live rule off: $output"; return 1; }
+}
+@test "a block-ru rule left without its unit: check and diagnose name it with block-ru off, not as off" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _leftover_named
+}
+
+_diagnose_off_line() {
+    manage "$1" diagnose
+    [[ "$output$stderr" == *"block-ru выключен: российские адреса клиентам открыты"* || "$output$stderr" == *"block-ru is off: Russian addresses are open to clients"* ]] \
+        || { echo "$1: no off line: $output $stderr"; return 1; }
+    manage "$1" check --json
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":false,"in_force":false,"networks":0,"leftover":false}' ] || { echo "$1: '$output'"; return 1; }
+}
+@test "diagnose says block-ru is off on a server without it, check --json has leftover false" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _diagnose_off_line
+}
+
+_leftover_empty_set() {
+    # only an empty set is left (ipset flush, then a failed destroy): still a leftover
+    mkdir -p "$CALLS.sets"; : > "$CALLS.sets/awg_block_ru"
+    manage "$1" check --json
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":false,"in_force":false,"networks":0,"leftover":true}' ] || { echo "$1: '$output'"; return 1; }
+    manage "$1" diagnose
+    [[ "$output$stderr" == *block-ru*"block-ru off"* ]] || { echo "$1: diagnose: $output $stderr"; return 1; }
+}
+@test "an empty block-ru set left behind is a leftover too, not an off ban" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _leftover_empty_set
+}
+
+_status_names_leftover() {
+    # block-ru status on leftovers points at block-ru off, not at block-ru on
+    printf '%s\n' "$RULE" > "$CALLS.fw"
+    manage "$1" block-ru status --json
+    [ "$(jq -r '.leftover' <<< "$output")" = true ] || { echo "$1: '$output'"; return 1; }
+    [ "$(jq -r '.enabled' <<< "$output")" = false ] || { echo "$1: '$output'"; return 1; }
+    manage "$1" block-ru status
+    [[ "$stderr" == *"block-ru off"* ]] || { echo "$1: status text: $output $stderr"; return 1; }
+    [[ "$output$stderr" != *"block-ru on"* ]] || { echo "$1: status sends to block-ru on: $output $stderr"; return 1; }
+    rm -f "$CALLS.fw"
+    manage "$1" block-ru status --json
+    [ "$(jq -r '.leftover' <<< "$output")" = false ] || { echo "$1: clean: '$output'"; return 1; }
+}
+@test "block-ru status names a rule left behind with block-ru off and leftover true in --json" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _status_names_leftover
+}

@@ -8,14 +8,14 @@ fi
 # ==============================================================================
 # Скрипт для управления пользователями (пирами) AmneziaWG 3.x и 2.0
 # Автор: @bivlked
-# Версия: 6.6.0
-# Дата: 2026-12-02
+# Версия: 6.7.0
+# Дата: 2026-12-06
 # Репозиторий: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
 # --- Безопасный режим и Константы ---
 # shellcheck disable=SC2034
-SCRIPT_VERSION="6.6.0"
+SCRIPT_VERSION="6.7.0"
 set -o pipefail
 # awg show раскрашивает подписи, если в окружении WG_COLOR_MODE=always, даже при
 # выводе в канал. Тогда фильтр секретов не узнаёт «header protection key» и
@@ -2107,6 +2107,18 @@ check_server() {
         log_warn "Файлы клиентов лежат и в $AWG_DIR, и в $AWG_DIR/clients: ${_c_both[*]}. Оставьте по одной копии: пока их две, regen, modify, rename и backup отказывают."
     fi
 
+    # Запрет block-ru (D#418): при жалобе «российский сайт не открывается» он виден
+    # здесь, а не только в manage block-ru. Не действующий запрет - предупреждение,
+    # вердикт check не меняется: туннель работает.
+    _br_paths; _br_state
+    if [[ "$_br_force" == true ]]; then
+        log " - block-ru: клиентам закрыт выход на российские IPv4-адреса, сетей в наборе: ${_br_n}."
+    elif [[ "$_br_en" == true ]]; then
+        log_warn " - block-ru включён, но не действует: ${_br_why}"
+    elif [[ "$_br_left" == true ]]; then
+        log_warn " - block-ru выключен, но его правило или набор сетей остались, клиентам может быть закрыт выход на российские адреса. Снять до конца: sudo bash $0 block-ru off"
+    fi
+
     if [[ "${JSON_OUTPUT:-0}" -eq 1 ]]; then
         local _c_clients _jok=false _c_ep _c_jep=null _c_jexit=null
         _c_clients=$(grep -c '^\[Peer\]' "$SERVER_CONF_FILE" 2>/dev/null) || _c_clients=0
@@ -2119,7 +2131,7 @@ check_server() {
         _c_ep=$(AWG_ENDPOINT=""; safe_load_config "$CONFIG_FILE" >/dev/null 2>&1; printf '%s' "${AWG_ENDPOINT:-}")
         [[ -n "$_c_ep" ]] && _c_jep="\"$(json_escape "$_c_ep")\""
         [[ -n "$_exit_ip" ]] && _c_jexit="\"$(json_escape "$_exit_ip")\""
-        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients,\"in_both_folders\":[$_c_jboth]},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\",\"endpoint\":$_c_jep,\"exit_ip\":$_c_jexit}"
+        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients,\"in_both_folders\":[$_c_jboth]},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\",\"endpoint\":$_c_jep,\"exit_ip\":$_c_jexit,\"block_ru\":{\"enabled\":$_br_en,\"in_force\":$_br_force,\"networks\":$_br_n,\"leftover\":$_br_left}}"
     fi
 
     if [[ "$ok" -eq 1 ]]; then
@@ -2714,6 +2726,21 @@ diagnose_server() {
         fail=$((fail+1))
     fi
 
+    # 2a. Запрет block-ru (D#418): клиенты не открывают российские сайты нарочно.
+    _br_paths; _br_state
+    if [[ "$_br_force" == true ]]; then
+        _diag_line INFO "block-ru: клиентам закрыт выход на российские IPv4-адреса, сетей в наборе: ${_br_n} (выключить: sudo bash $0 block-ru off)"
+    elif [[ "$_br_en" == true ]]; then
+        _diag_line WARN "block-ru включён, но не действует: ${_br_why}"
+        warn=$((warn+1))
+    elif [[ "$_br_left" == true ]]; then
+        _diag_line WARN "block-ru выключен, но его правило или набор сетей остались: клиентам может быть закрыт выход на российские адреса"
+        echo "        Fix: sudo bash $0 block-ru off"
+        warn=$((warn+1))
+    else
+        _diag_line INFO "block-ru выключен: российские адреса клиентам открыты"
+    fi
+
     # 3. Interface awg0 UP
     if ip link show awg0 2>/dev/null | grep -qE "state (UP|UNKNOWN)"; then
         local awg_ip
@@ -3249,7 +3276,7 @@ list_clients() {
         if [[ "$JSON_OUTPUT" -eq 1 ]]; then
             local _ip6_val="${ip6}"
             [[ "$_ip6_val" == "-" ]] && _ip6_val=""
-            json_entries+=("{\"name\":\"$(json_escape "$name")\",\"ip\":\"$(json_escape "$ip")\",\"client_ipv6\":\"$(json_escape "$_ip6_val")\",\"status\":\"$(json_escape "$st")\",\"status_code\":\"${st_code}\",\"expires_at\":${_jexp},\"expires_at_error\":${_jexp_err}}")
+            json_entries+=("{\"name\":\"$(json_escape "$name")\",\"ip\":\"$(json_escape "$ip")\",\"client_ipv6\":\"$(json_escape "$_ip6_val")\",\"status\":\"$(json_escape "$st")\",\"status_code\":\"${st_code}\",\"expires_at\":${_jexp},\"expires_at_error\":${_jexp_err},\"dir\":\"$(json_escape "$(awg_client_files_dir "$name")")\"}")
         elif [[ $verbose -eq 1 ]]; then
             local ip_display
             if [[ "$ip6" != "-" ]]; then
@@ -4505,12 +4532,14 @@ _br_rule_first() {
     return 1
 }
 
-# Заполняет _br_en, _br_act, _br_rule, _br_first, _br_force (true/false), _br_n
+# Заполняет _br_en, _br_act, _br_rule, _br_first, _br_force, _br_set (набор есть),
+# _br_left (запрет выключен, но правило или набор остались) (true/false), _br_n
 # (число сетей в наборе) и _br_why (почему включённый запрет не действует).
 # Действует запрет, только если всё сразу: юнит включён и запущен, правило есть
 # и стоит первым, набор не пуст.
 _br_state() {
-    _br_en=false; _br_act=false; _br_rule=false; _br_first=false; _br_force=false; _br_n=0; _br_why=""
+    local _br_l
+    _br_en=false; _br_act=false; _br_rule=false; _br_first=false; _br_force=false; _br_set=false; _br_left=false; _br_n=0; _br_why=""
     if [[ -f "$_BR_UNIT_FILE" ]] && systemctl is-enabled "$_BR_UNIT" > /dev/null 2>&1; then _br_en=true; fi
     if systemctl is-active --quiet "$_BR_UNIT" 2> /dev/null; then _br_act=true; fi
     # shellcheck disable=SC2046  # правило намеренно делится на слова
@@ -4519,10 +4548,14 @@ _br_state() {
     # Безвредные правила выше него не мешают (_br_rule_inert).
     if [[ "$_br_rule" == true ]] && _br_rule_first; then _br_first=true; fi
     if command -v ipset > /dev/null 2>&1; then
-        _br_n=$(ipset list "$_BR_SET" 2> /dev/null | awk -F': ' '/^Number of entries/ {print $2; exit}')
+        if _br_l=$(ipset list "$_BR_SET" 2> /dev/null); then
+            _br_set=true
+            _br_n=$(awk -F': ' '/^Number of entries/ {print $2; exit}' <<< "$_br_l")
+        fi
     fi
     [[ "$_br_n" =~ ^[0-9]+$ ]] || _br_n=0
     if [[ "$_br_en" != true ]]; then
+        { [[ "$_br_rule" == true ]] || [[ "$_br_set" == true ]]; } && _br_left=true
         return 0
     elif ! systemctl is-active --quiet awg-quick@awg0 2> /dev/null; then
         _br_why="сервис awg-quick@awg0 остановлен, запрет встанет вместе с ним (sudo systemctl start awg-quick@awg0)"
@@ -4541,7 +4574,7 @@ _br_state() {
     fi
 }
 _br_json() {
-    json_out "{\"command\":\"block-ru\",\"ok\":true,\"enabled\":${_br_en},\"in_force\":${_br_force},\"active\":${_br_act},\"rule\":${_br_rule},\"rule_first\":${_br_first},\"networks\":${_br_n},\"changed\":$1}"
+    json_out "{\"command\":\"block-ru\",\"ok\":true,\"enabled\":${_br_en},\"in_force\":${_br_force},\"active\":${_br_act},\"rule\":${_br_rule},\"rule_first\":${_br_first},\"networks\":${_br_n},\"leftover\":${_br_left},\"changed\":$1}"
 }
 
 _block_ru_status() {
@@ -4550,6 +4583,8 @@ _block_ru_status() {
         log "Запрет выхода клиентов на российские адреса: включён и действует, сетей в наборе: ${_br_n}."
     elif [[ "$_br_en" == true ]]; then
         log_warn "Запрет выхода клиентов на российские адреса включён, но НЕ действует: ${_br_why}"
+    elif [[ "$_br_left" == true ]]; then
+        log_warn "Запрет выхода клиентов на российские адреса выключен, но его правило или набор сетей остались: клиентам может быть закрыт выход на российские адреса. Снять до конца: sudo bash $0 block-ru off"
     else
         log "Запрет выхода клиентов на российские адреса: выключен (включить: manage block-ru on)."
     fi

@@ -4,9 +4,9 @@
 
 | Version | Supported          |
 |---------|--------------------|
-| 6.6.x   | :white_check_mark: |
-| 6.5.x   | Security fixes only |
-| < 6.5   | :x:                |
+| 6.7.x   | :white_check_mark: |
+| 6.6.x   | Security fixes only |
+| < 6.6   | :x:                |
 
 ## Reporting a Vulnerability
 

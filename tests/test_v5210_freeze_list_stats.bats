@@ -73,10 +73,10 @@ teardown() {
     [ "$status" -eq 0 ]
     printf '%s' "$output" | jq -e 'type == "array"' >/dev/null
     keys=$(printf '%s' "$output" | jq -cS '.[0] | keys')
-    [ "$keys" = '["client_ipv6","expires_at","expires_at_error","ip","name","status","status_code"]' ]
+    [ "$keys" = '["client_ipv6","dir","expires_at","expires_at_error","ip","name","status","status_code"]' ]
     printf '%s' "$output" | jq -e '
         .[0] | (.name | type == "string") and (.ip | type == "string")
-        and (.client_ipv6 | type == "string")
+        and (.client_ipv6 | type == "string") and (.dir | type == "string")
         and (.status | type == "string") and (.status_code | type == "string")' >/dev/null
     # The two expiry fields are the non-string ones: expires_at is a number for
     # a client with an expiry and null for a permanent one, expires_at_error is

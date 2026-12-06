@@ -1297,7 +1297,9 @@ Field notes:
 - `check.protocol` is the protocol generation of the installation as a string (`"2.0"` or `"3.1"`), read from the `AWG_PROTOCOL` marker in `awgsetup_cfg.init` and not from the module version: a third-line module runs a second-line configuration as a matter of course. An installation without the marker is `"2.0"`. `check.protocol_error` is normally `null`; the value `"unreadable"` means the marker is broken (a value outside the set, an empty field, two marker lines, a file that cannot be read): `protocol` is then `null`, `ok=false` and the exit code is 1. Both fields are present in every answer of the check itself. If `awgsetup_cfg.init` is missing or is not a regular file, `check` stops before the check with the generic error envelope (`command`, `ok`, `error`, `rc`), which does not carry them.
 - `check.script_version` and `check.common_version` are the versions of `manage_amneziawg.sh` and `awg_common.sh` as `X.Y.Z` strings. A GUI or a bot uses them after a script update to see which version is installed now, without parsing `help` or file headers. The script runs only with a library of its own `X.Y` series, so a difference in the last digit is allowed.
 - `check.endpoint` is the entry address clients connect to, exactly as saved in `AWG_ENDPOINT` of `awgsetup_cfg.init` (IPv4, a host name or `[IPv6]` in brackets, no port). Without `AWG_ENDPOINT` the field is `null`: when a client is created the script then asks external services for the public IP, up to five seconds each, and `check` does not go to the network because it is polled regularly. `check.exit_ip` is the separate exit address from the SNAT rule set by `manage exit-ip`, or `null` when there is none. Both fields are in every answer of the check itself, including `ok=false` (#439).
+- `check.block_ru` is the ban on Russian addresses from [`block-ru`](#block-ru-adv): `enabled` (the ban is on), `in_force` (it really works: the unit runs, the rule is first in FORWARD, the set is not empty), `networks` (the number of networks in the set) and `leftover` (the ban is off but its rule or network set, even an empty one, is still there, for example after a failed `block-ru off`: clients may still be cut off, `block-ru off` removes it fully). A ban that is on but not in force and leftovers give a warning with the command; `ok` stays as it is.
 - `list.expires_at` is unix time as a number for a client with an expiry, or `null` for a permanent one; a canonical decimal of at most 15 digits. `list.expires_at_error` is `null` in the normal case, and `"unreadable"` means the marker exists on the server but no value could be obtained from it (empty file, corrupted content, a directory in its place, a failed read). Both fields are present in every record; see [Temporary clients](#expires-adv) for details.
+- `list.dir` is the folder that holds the client's files: `/root/awg`, or `/root/awg/clients` on a server installed with [`--clients-subdir`](#clients-subdir-adv), where an older client still has `/root/awg`. It is the folder where the client's files really are, the same place `rename` and `qr` find them, so a GUI or a bot takes the `.conf`, `.png` and `.vpnuri` at `<dir>/<name>.conf` without checking both folders. When the client has no files anywhere, it is the folder `regen` will put them in. The field is in every record.
 - `check.port.number` is always an integer, and `0` reads as "port unknown". A missing or empty setting is a warning and leaves `ok` alone. Any non-empty value that is not a port in 1-65535 counts as a corrupt config: `ok=false` and exit code 1. The value is normalised, so `0080` in the config comes back as `80`, and surrounding whitespace is ignored. This field alone says nothing about the live port - read it together with `port.listening`.
 
 <a id="strict-confirm-adv"></a>
@@ -1380,7 +1382,7 @@ Client keys are stored in `/root/awg/keys/` (permissions 600). Server keys are i
 The installer downloads `awg_common_en.sh` and `manage_amneziawg_en.sh` (the Russian installer: `awg_common.sh` and `manage_amneziawg.sh`) from URLs pinned to the specific version tag:
 
 ```
-https://raw.githubusercontent.com/bivlked/amneziawg-installer/v6.6.0/awg_common_en.sh
+https://raw.githubusercontent.com/bivlked/amneziawg-installer/v6.7.0/awg_common_en.sh
 ```
 
 This provides **supply chain pinning**: downloaded scripts match the installer version, even if `main` has already been updated.
@@ -2156,8 +2158,8 @@ sudo bash /root/awg/manage_amneziawg.sh list --json
 
 ```json
 [
-  {"name":"guest","ip":"10.9.9.4","client_ipv6":"","status":"Active","status_code":"active","expires_at":1788912000,"expires_at_error":null},
-  {"name":"pc","ip":"10.9.9.3","client_ipv6":"","status":"Recent","status_code":"recent","expires_at":null,"expires_at_error":null}
+  {"name":"guest","ip":"10.9.9.4","client_ipv6":"","status":"Active","status_code":"active","expires_at":1788912000,"expires_at_error":null,"dir":"/root/awg"},
+  {"name":"pc","ip":"10.9.9.3","client_ipv6":"","status":"Recent","status_code":"recent","expires_at":null,"expires_at_error":null,"dir":"/root/awg/clients"}
 ]
 ```
 
@@ -2351,7 +2353,7 @@ sudo bash /root/awg/manage_amneziawg.sh block-ru update   # download a fresh lis
 sudo bash /root/awg/manage_amneziawg.sh block-ru off      # remove
 ```
 
-A client gets the refusal at once instead of waiting for the browser to give up: on my test server ya.ru was refused within a millisecond while github.com opened as usual. Client configs do not change, the AmneziaWG service is not restarted. If the `ipset` package is missing, the command installs it.
+A client gets the refusal at once instead of waiting for the browser to give up: on my test server ya.ru was refused within a millisecond while github.com opened as usual. Client configs do not change, the AmneziaWG service is not restarted. If the `ipset` package is missing, the command installs it. `manage check` and `manage diagnose` show the state of the ban too, so when a client says a Russian site does not open, you see the reason at once.
 
 **How it works.** The command puts a helper `awg-block-ru.sh` and a list of Russian networks `block-ru.zone` into `/root/awg/`, and a systemd unit `awg-block-ru` tied to `awg-quick@awg0`. The helper loads the list into the ipset `awg_block_ru` and puts a REJECT rule for client traffic to these addresses first in the FORWARD chain. First, because on every start of `awg0` the installer puts a rule on top that lets everything from clients through. The unit restarts together with `awg0` and puts the block back on top, so it survives `manage restart`, a port change, `ufw reload` and a server reboot. There is a short window between the start of `awg0` and the block coming back: after a restart the set is already in memory and the rule goes up at once, after a server reboot - once the list is loaded into ipset. If `awg0` is stopped at the time of `block-ru on`, the command downloads the list right away unless a usable one is already there, and the block comes up together with `awg0`.
 
@@ -2364,7 +2366,7 @@ The list comes from ipdeny.com; when that site is down, from [ipverse/country-ip
 - IPv6. The list is IPv4 only. With a regular install client IPv6 goes into the tunnel and is dropped there; with `--allow-ipv6-tunnel` Russian IPv6 addresses stay open, and the command warns about that too.
 - Cascade. If this server sends client traffic to Russia directly under the [CASCADE.en.md](CASCADE.en.md) scheme, the block rejects it.
 
-`block-ru --json` returns the fields `enabled`, `in_force`, `active`, `rule`, `rule_first`, `networks` and `changed`. The one that matters is `in_force`: the block is in force only when the unit is enabled and running, the rule is first in FORWARD and the set is not empty. When the block is on but not in force, `block-ru` with no argument names the reason and the command that brings it back. The state of the block is also in the `--diagnostic` report, and uninstalling with the installer removes the unit, the cron file and the set.
+`block-ru --json` returns the fields `enabled`, `in_force`, `active`, `rule`, `rule_first`, `networks`, `leftover` (the block is off but its rule or network set is still there; `block-ru off` removes it fully) and `changed`. The one that matters is `in_force`: the block is in force only when the unit is enabled and running, the rule is first in FORWARD and the set is not empty. When the block is on but not in force, `block-ru` with no argument names the reason and the command that brings it back. The state of the block is also in the `--diagnostic` report, and uninstalling with the installer removes the unit, the cron file and the set.
 
 ---
 <a id="active-probing-adv"></a>
@@ -2410,34 +2412,34 @@ A client has to understand your server's generation: a new install gives the 3.1
 <!-- clients:begin -->
 <!-- Generated by scripts/update-client-tables.sh from docs/clients-matrix.json.
      Do not edit by hand: check-docs-consistency.sh verifies it against the file. -->
-Recorded 5 November 2026 from the release pages, the app stores and the projects' code, and you can check the same way. Clients move every few days, so the rows carry dates. "3.1 since" comes from the projects' own release notes, pages and code, "Basis" says how the generation is known. Rows checked later carry their own date in the "Basis" column.
+Recorded 16 November 2026 from the release pages, the app stores and the projects' code, and you can check the same way. Clients move every few days, so the rows carry dates. "3.1 since" comes from the projects' own release notes, pages and code, "Basis" says how the generation is known. Rows checked later carry their own date in the "Basis" column.
 
-| Client | 3.1 | Version on 5 Nov 2026 | 3.1 since | Where to get it | Basis |
+| Client | 3.1 | Version on 16 Nov 2026 | 3.1 since | Where to get it | Basis |
 |---|---|---|---|---|---|
 | Amnezia VPN (flagship, all platforms) | yes | 5.1.1.10 (GitHub, Google Play), 5.1.0 (App Store) | 5.0.1.5 (21 Aug 2026) | GitHub, app stores; not in the Russian App Store; on Windows use the direct link from the releases page | project pages, 20 Nov 2026 |
-| AmneziaWG for Android (light) | yes | 3.1.4, Google Play (21 Sep 2026) | 3.1.4 on Google Play, v3.1.20260814 as APK | Google Play, releases page | project pages |
-| AmneziaWG for iOS and macOS (light) | yes | 3.1.4 (24 Aug 2026) | 3.1.4 | App Store, the Russian one included | project pages |
-| DefaultVPN (iOS, by the Amnezia authors) | yes | 2.0.2 (21 Sep 2026) | 2.0.1 (24 Aug 2026) | App Store, the Russian one included | project pages |
-| AmneziaWG for Windows (light) | yes | 3.1.0 (21 Aug 2026) | 3.1.0 | project releases page | project pages |
-| AmneziaWG for Windows 7 and 8 (RomikB build, third-party) | yes | v3.1.1 (28 Aug 2026) | v3.1.1 | project releases page, files with windows7 in the name | project code |
+| AmneziaWG for Android (light) | yes | 3.1.4, Google Play (21 Sep 2026) | 3.1.4 on Google Play, v3.1.20260814 as APK | Google Play, releases page | project pages, 6 Dec 2026 |
+| AmneziaWG for iOS and macOS (light) | yes | 3.1.4 (24 Aug 2026) | 3.1.4 | App Store, the Russian one included | project pages, 6 Dec 2026 |
+| DefaultVPN (iOS, by the Amnezia authors) | yes | 2.0.2 (21 Sep 2026) | 2.0.1 (24 Aug 2026) | App Store, the Russian one included | project pages, 6 Dec 2026 |
+| AmneziaWG for Windows (light) | yes | 3.1.0 (21 Aug 2026) | 3.1.0 | project releases page | project pages, 6 Dec 2026 |
+| AmneziaWG for Windows 7 and 8 (RomikB build, third-party) | yes | v3.1.1 (28 Aug 2026) | v3.1.1 | project releases page, files with windows7 in the name | project code, 6 Dec 2026 |
 | WireSock Secure Connect (Windows, commercial, formerly WireSock VPN Client) | development channel only | 3.9.4.1, beta; stable 3.8.2.1 does not understand 3.x profiles (19 Nov 2026) | 3.9.4.1 (19 Nov 2026); I1-I5 are accepted but not sent; not tested on this installer's profile | wiresock.net, beta builds | project pages, 23 Nov 2026 |
-| WG Tunnel (Android, third-party) | yes | 5.8.2 (19 Oct 2026) | 5.6.0 | Google Play, IzzyOnDroid, APK | project code |
-| WG Tunnel Desktop (third-party) | yes | v2.4.1 (17 Oct 2026) | 2.0.0 (13 Sep 2026) | project releases page, choco, apt, AUR | project code |
-| mihomo (core for Clash Verge Rev and others) | yes | v1.19.34 (11 Nov 2026) | v1.19.30; 3.1 is on only with `version: 3` in `amnezia-wg-option` | project releases page | project code, 16 Nov 2026 |
+| WG Tunnel (Android, third-party) | yes | 5.10.1 (19 Oct 2026) | 5.6.0 | Google Play, IzzyOnDroid, APK | project code, 6 Dec 2026 |
+| WG Tunnel Desktop (third-party) | yes | v2.7.0 (17 Oct 2026) | 2.0.0 (13 Sep 2026) | project releases page, choco, apt, AUR | project code, 6 Dec 2026 |
+| mihomo (core for Clash Verge Rev and others) | yes | v1.19.34 (11 Nov 2026) | v1.19.30; 3.1 is on only with `version: 3` in `amnezia-wg-option` | project releases page | project code |
 | FlClash (Android, Windows, macOS, Linux, third-party) | yes | v0.9.4 (19 Nov 2026) | v0.8.97 (10 Sep 2026); mihomo core: needs `version: 3` in `amnezia-wg-option` | project releases page | project code, 19 Nov 2026 |
-| Throne (Windows, Linux, macOS, third-party) | yes | 1.4.2 (14 Nov 2026) | 1.3.0 (17 Sep 2026); in 1.3.x the padding of some packets is cut to the room left in the buffer; fixed in 1.4.0 | project releases page | project code, 16 Nov 2026 |
+| Throne (Windows, Linux, macOS, third-party) | yes | 1.4.2 (14 Nov 2026) | 1.3.0 (17 Sep 2026); in 1.3.x the padding of some packets is cut to the room left in the buffer; fixed in 1.4.0 | project releases page | project code |
 | L×Box (Android, third-party) | yes | v2.25.22 (16 Nov 2026) | v2.23.0 (5 Sep 2026) | project releases page | project code, 19 Nov 2026 |
 | ZedSecure (Android, third-party) | yes | v3.2.0 (19 Nov 2026) | v3.1.8 (2 Nov 2026); earlier versions did not connect 3.1 profiles: a base64 HeaderProtectionKey is converted to hex only since v3.1.8 | project releases page | project code, 20 Nov 2026 |
-| network-manager-amneziawg (Linux, third-party) | yes | v0.9.12 (13 Oct 2026) | v0.9.12; no engine of its own: needs a third-line kernel module, and in external mode third-line awg tools as well | project releases page | project pages |
-| gluetun (Docker, third-party) | in the daily feed, no tag | latest image from master; tag v3.41.3 has no AmneziaWG | master (26 Sep 2026); a 3.0 engine: it does not read RandomTrailers and DisableCookies lines, and this installer's profile does not write them; it expects HeaderProtectionKey as 64 hex characters, while this installer's profile writes base64: the key has to be converted | Docker Hub, tag latest | project code |
+| network-manager-amneziawg (Linux, third-party) | yes | v0.9.12 (13 Oct 2026) | v0.9.12; no engine of its own: needs a third-line kernel module, and in external mode third-line awg tools as well | project releases page | project pages, 6 Dec 2026 |
+| gluetun (Docker, third-party) | in the daily feed, no tag | latest image from master; tag v3.41.3 has no AmneziaWG | master (26 Sep 2026); a 3.0 engine: it does not read RandomTrailers and DisableCookies lines, and this installer's profile does not write them; it expects HeaderProtectionKey as 64 hex characters, while this installer's profile writes base64: the key has to be converted | Docker Hub, tag latest | project code, 6 Dec 2026 |
 | Hiddify | development channel only | v5.9.15, pre-release; in stable v5.5.5 the .conf and link import does not read HeaderProtectionKey and ContentPaddingAddition (19 Nov 2026) | v5.9.8; read in the code of this release, earlier pre-releases not checked; not tested on this installer's profile | project releases page, pre-releases | project code, 19 Nov 2026 |
 | KeeneticOS (stock firmware) | development channel only | 5.2 Beta 4 (18 Nov 2026) | 5.2 Alpha 11 (25 Sep 2026); not in stable 5.1 | Keenetic development channel | project pages, 19 Nov 2026 |
 | AWG Manager (Keenetic, third-party) | yes | v2.20.6 (18 Nov 2026) | with the stock module on KeeneticOS 5.2 Alpha 11 and newer; on other firmware with its own kernel module or its bundled sing-box (needs Entware and the WireGuard component) | project releases page | project code, 19 Nov 2026 |
-| OpenWrt (official packages) | no | no package; openwrt/packages PRs #30492 and #30493 are open, without maintainer approval | - | - | project pages |
-| awg-openwrt (OpenWrt, third-party) | yes | v25.12.6, v24.10.8 | v25.12.5, v24.10.8 (22 Sep 2026); the packages of these releases were replaced under the same tags; ones downloaded earlier and packages for older OpenWrt have no 3.1 | project releases page, project feed | project code |
+| OpenWrt (official packages) | no | no package; openwrt/packages PRs #30492 and #30493 are open, without maintainer approval | - | - | project pages, 6 Dec 2026 |
+| awg-openwrt (OpenWrt, third-party) | yes | v25.12.6, v24.10.8 | v25.12.5, v24.10.8 (22 Sep 2026); the packages of these releases were replaced under the same tags; ones downloaded earlier and packages for older OpenWrt have no 3.1 | project releases page, project feed | project code, 6 Dec 2026 |
 | GL.iNet (stock firmware) | yes | 4.11.3 on GL-MT6000 and GL-MT3000 (27 Nov 2026) | 4.11.1 (22 Nov 2026); in the firmware notes for GL-MT6000 (Flint 2) and GL-MT3000 (Beryl AX), for other models check the notes of your firmware; a GL-MT6000 on 4.11.1 connected to a 3.1 server of this installer for a user; in the 4.11.x-op25 builds the import drops HeaderProtectionKey and the handshake fails | GL.iNet download center, stable firmware | tested on a 3.1 profile, 29 Nov 2026 |
-| amneziawg-mikrotik-c (MikroTik, third-party) | yes | v1.4.6 (11 Nov 2026) | - | project releases page | project pages, 16 Nov 2026 |
-| AmneziaWG-MikroTik (third-party) | yes | Containers_3.1 (6 Nov 2026) | Containers_3.1 | project releases page | project pages, 16 Nov 2026 |
+| amneziawg-mikrotik-c (MikroTik, third-party) | yes | v1.4.6 (11 Nov 2026) | - | project releases page | project pages |
+| AmneziaWG-MikroTik (third-party) | yes | Containers_3.1 (6 Nov 2026) | Containers_3.1 | project releases page | project pages |
 <!-- clients:end -->
 
 - **sing-box-extended** speaks 3.1 since v1.14.0-extended-2.7.0 (4 September 2026) but crashes with `ContentPaddingAddition` above 16 in the device's own config and traffic from TUN ([issue #158](https://github.com/shtorm-7/sing-box-extended/issues/158), open as of 15 October 2026), while our 3.1 client profile carries `32-128`. It is the client's padding that matters, not the server's: the parameter is one-sided, so in that device's profile the line can be lowered to 16 or removed, and the server does not need to change. On OpenWrt this build runs AmneziaWG in tachyon (the successor of forkop) when the extended variant is chosen; podkop takes AmneziaWG from the system interface and is not affected, and forkop does not build AmneziaWG tunnels itself. NyameBox moved to this build on its master branch only, its releases do not have it. Throne does not crash: in 1.3.x the padding is cut (see the table), and the 1.4.0 pre-releases reserve room for it in the buffer.
