@@ -40,7 +40,7 @@
       "where": {"ru": "Google Play, страница релизов", "en": "Google Play, releases page"},
       "basis": "vendor-docs",
       "evidence": {"url": "https://github.com/amnezia-vpn/amneziawg-android"},
-      "checked_at": "2026-11-05"
+      "checked_at": "2026-12-06"
     },
     {
       "id": "amneziawg-apple",
@@ -52,7 +52,7 @@
       "where": {"ru": "App Store, в том числе российский", "en": "App Store, the Russian one included"},
       "basis": "vendor-docs",
       "evidence": {"url": "https://apps.apple.com/app/amneziawg/id6478942365"},
-      "checked_at": "2026-11-05"
+      "checked_at": "2026-12-06"
     },
     {
       "id": "defaultvpn",
@@ -65,7 +65,7 @@
       "where": {"ru": "App Store, в том числе российский", "en": "App Store, the Russian one included"},
       "basis": "vendor-docs",
       "evidence": {"url": "https://apps.apple.com/ru/app/defaultvpn/id6744725017"},
-      "checked_at": "2026-11-05"
+      "checked_at": "2026-12-06"
     },
     {
       "id": "amneziawg-windows",
@@ -77,7 +77,7 @@
       "where": {"ru": "страница релизов проекта", "en": "project releases page"},
       "basis": "vendor-docs",
       "evidence": {"url": "https://github.com/amnezia-vpn/amneziawg-windows-client/releases"},
-      "checked_at": "2026-11-05"
+      "checked_at": "2026-12-06"
     },
     {
       "id": "amneziawg-windows-romikb",
@@ -89,7 +89,7 @@
       "where": {"ru": "страница релизов проекта, файлы с windows7 в имени", "en": "project releases page, files with windows7 in the name"},
       "basis": "build-pin",
       "evidence": {"url": "https://github.com/RomikB/amneziawg-windows-client", "ref": "go.mod at v3.1.1: amnezia-vpn/amneziawg-go/v3 v3.1.20260814"},
-      "checked_at": "2026-11-05"
+      "checked_at": "2026-12-06"
     },
     {
       "id": "wiresock-secure-connect",
@@ -109,26 +109,26 @@
       "id": "wg-tunnel-android",
       "name": {"ru": "WG Tunnel (Android, сторонний)", "en": "WG Tunnel (Android, third-party)"},
       "support": "yes",
-      "version": "5.8.2",
+      "version": "5.10.1",
       "version_date": "2026-10-19",
       "since": "5.6.0",
       "where": "Google Play, IzzyOnDroid, APK",
       "basis": "build-pin",
-      "evidence": {"url": "https://github.com/wgtunnel/core/blob/1.9.9/backend/native/backend/go.mod", "ref": "gradle/libs.versions.toml at 5.8.2: core 1.9.9; core go.mod at 1.9.9: amneziawg-go/v3 => wgtunnel/amneziawg-go c434976f60d4"},
-      "checked_at": "2026-11-05"
+      "evidence": {"url": "https://github.com/wgtunnel/core/blob/1.13.4/backend/native/backend/go.mod", "ref": "gradle/libs.versions.toml at 5.10.1: core 1.13.4; core go.mod at 1.13.4: amneziawg-go/v3 => wgtunnel/amneziawg-go c3061d2a7be8 (26 commits ahead of c434976f60d4, none behind)"},
+      "checked_at": "2026-12-06"
     },
     {
       "id": "wg-tunnel-desktop",
       "name": {"ru": "WG Tunnel Desktop (сторонний)", "en": "WG Tunnel Desktop (third-party)"},
       "support": "yes",
-      "version": "v2.4.1",
+      "version": "v2.7.0",
       "version_date": "2026-10-17",
       "since": "2.0.0",
       "since_date": "2026-09-13",
       "where": {"ru": "страница релизов проекта, choco, apt, AUR", "en": "project releases page, choco, apt, AUR"},
       "basis": "build-pin",
-      "evidence": {"url": "https://github.com/wgtunnel/desktop/blob/v2.4.1/gradle/libs.versions.toml", "ref": "gradle/libs.versions.toml at v2.4.1: core 1.9.9; core go.mod at 1.9.9: wgtunnel/amneziawg-go c434976f60d4; the first release 2.0.0 already pins engine b838c6a with header_protection_key, random_trailers and disable_cookies"},
-      "checked_at": "2026-11-05"
+      "evidence": {"url": "https://github.com/wgtunnel/desktop/blob/v2.7.0/gradle/libs.versions.toml", "ref": "gradle/libs.versions.toml at v2.7.0: core 1.13.6; core go.mod at 1.13.6: wgtunnel/amneziawg-go c3061d2a7be8 (26 commits ahead of c434976f60d4, none behind); the first release 2.0.0 already pins engine b838c6a with header_protection_key, random_trailers and disable_cookies"},
+      "checked_at": "2026-12-06"
     },
     {
       "id": "mihomo",
@@ -209,7 +209,7 @@
       "where": {"ru": "страница релизов проекта", "en": "project releases page"},
       "basis": "vendor-docs",
       "evidence": {"url": "https://github.com/vovochka404/network-manager-amneziawg/releases/tag/v0.9.12"},
-      "checked_at": "2026-11-05"
+      "checked_at": "2026-12-06"
     },
     {
       "id": "gluetun",
@@ -221,8 +221,8 @@
       "since_note": {"ru": "движок 3.0: строк RandomTrailers и DisableCookies не читает, а профиль этого установщика их и не пишет; ключ HeaderProtectionKey ждёт в hex (64 символа), а профиль этого установщика пишет base64: ключ нужно перевести", "en": "a 3.0 engine: it does not read RandomTrailers and DisableCookies lines, and this installer's profile does not write them; it expects HeaderProtectionKey as 64 hex characters, while this installer's profile writes base64: the key has to be converted"},
       "where": {"ru": "Docker Hub, тег latest", "en": "Docker Hub, tag latest"},
       "basis": "build-pin",
-      "evidence": {"url": "https://github.com/qdm12/gluetun/blob/151fb7ad3689/internal/configuration/settings/amneziawg.go", "ref": "go.mod at master 151fb7ad3689: amnezia-vpn/amneziawg-go/v3 v3.0.3; internal/configuration/settings/amneziawg.go at 151fb7ad3689: validateHeaderProtectionKey decodes the key with hex.DecodeString and wants 32 bytes; image latest (ed7af79) confirmed working with this installer's .conf after the key was converted to hex, discussion #380 of this repository, 2026-11-05"},
-      "checked_at": "2026-11-05"
+      "evidence": {"url": "https://github.com/qdm12/gluetun/blob/a61838ffd9c6/internal/configuration/settings/amneziawg.go", "ref": "go.mod at master a61838ffd9c6: amnezia-vpn/amneziawg-go/v3 v3.0.3; internal/configuration/settings/amneziawg.go at a61838ffd9c6: validateHeaderProtectionKey decodes the key with hex.DecodeString and wants 32 bytes; image latest (ed7af79) confirmed working with this installer's .conf after the key was converted to hex, discussion #380 of this repository, 2026-11-05"},
+      "checked_at": "2026-12-06"
     },
     {
       "id": "hiddify",
@@ -270,7 +270,7 @@
       "version": {"ru": "пакета нет; PR openwrt/packages #30492 и #30493 открыты, одобрения мейнтейнеров нет", "en": "no package; openwrt/packages PRs #30492 and #30493 are open, without maintainer approval"},
       "basis": "vendor-docs",
       "evidence": {"url": "https://github.com/openwrt/packages/pull/30492"},
-      "checked_at": "2026-11-05"
+      "checked_at": "2026-12-06"
     },
     {
       "id": "awg-openwrt",
@@ -283,7 +283,7 @@
       "where": {"ru": "страница релизов проекта, фид проекта", "en": "project releases page, project feed"},
       "basis": "build-pin",
       "evidence": {"url": "https://github.com/Slava-Shchipunov/awg-openwrt/releases", "ref": "x86_64 packages of v25.12.6: kmod-amneziawg 6.12.112.3.1.20260906-r1, amneziawg-tools 3.1.20260812-r1; of v24.10.8: kmod-amneziawg 6.6.144.3.1.20260906-r1, amneziawg-tools 3.1.20260812-r1"},
-      "checked_at": "2026-11-05"
+      "checked_at": "2026-12-06"
     },
     {
       "id": "glinet",
