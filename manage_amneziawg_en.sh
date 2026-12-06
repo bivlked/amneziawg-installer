@@ -9,7 +9,7 @@ fi
 # AmneziaWG 3.x and 2.0 peer management script
 # Author: @bivlked
 # Version: 6.7.0
-# Date: 2026-12-05
+# Date: 2026-12-06
 # Repository: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
