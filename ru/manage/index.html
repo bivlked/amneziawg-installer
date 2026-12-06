@@ -40,7 +40,7 @@
     { "@type": "Question", "name": "Как удалить клиента и отозвать доступ?", "acceptedAnswer": { "@type": "Answer", "text": "Командой sudo bash /root/awg/manage_amneziawg.sh remove phone. Ключ клиента убирается из конфигурации сервера, изменение применяется на работающем интерфейсе, поэтому старый конфиг перестаёт подключаться сразу и перевыпускать ничего не нужно. Имён тоже можно передать несколько: remove phone laptop." } },
     { "@type": "Question", "name": "Нужно ли перезапускать сервис после добавления или удаления клиента?", "acceptedAnswer": { "@type": "Answer", "text": "Нет, команды add и remove применяют изменение к работающему интерфейсу сразу, через awg syncconf, и остальные подключённые клиенты остаются на связи. Перезапуск - это опция, а не обязательный шаг: --apply-mode=restart предусмотрен для случаев, когда горячее применение не подходит, и он обрывает все живые соединения, поэтому не является режимом по умолчанию." } },
     { "@type": "Question", "name": "Можно ли выдать доступ на время?", "acceptedAnswer": { "@type": "Answer", "text": "Да, add guest --expires=7d создаёт клиента, который перестанет работать через указанный срок. Срок пишется как Nh, Nd или Nw: 12h, 7d, 4w. Просроченных снимает cron, проверка идёт каждые пять минут, вручную чистить ничего не нужно." } },
-    { "@type": "Question", "name": "Можно ли управлять сервером из скрипта или бота?", "acceptedAnswer": { "@type": "Answer", "text": "Да, через --json. Команды управления отвечают ровно одним JSON-документом на stdout, в том числе когда падают, а человеческие сообщения уходят в stderr. list и stats вместо объекта отдают массив, а show и diagnose флага не понимают. На этом интерфейсе уже работает сторонний телеграм-бот awgram." } },
+    { "@type": "Question", "name": "Можно ли управлять сервером из скрипта или бота?", "acceptedAnswer": { "@type": "Answer", "text": "Да, через --json. Команды управления отвечают ровно одним JSON-документом на stdout, в том числе когда падают, а человеческие сообщения уходят в stderr. list и stats вместо объекта отдают массив, а show, diagnose и qr флага не понимают. На этом интерфейсе уже работает сторонний телеграм-бот awgram." } },
     { "@type": "Question", "name": "Что вернёт команда, если она завершилась ошибкой?", "acceptedAnswer": { "@type": "Answer", "text": "Зависит от того, как именно она упала. Аварийный выход (падение, неверная опция, отказ от подтверждения) даёт ok:false, человекочитаемый error и rc. А пакетная команда вроде add вместо этого расписывает исход по каждому имени внутри results[] и ставит ok:false, поля rc там нет. Источник истины - код возврата процесса, ok его дублирует. Текст ошибки не парсить: решения принимать по ok, rc и status." } },
     { "@type": "Question", "name": "Сервер обновил ядро, и туннель перестал работать. Что делать?", "acceptedAnswer": { "@type": "Answer", "text": "Командой sudo bash /root/awg/manage_amneziawg.sh repair-module. Она пересобирает модуль ядра через DKMS, загружает его и заново поднимает сервис. При установке через DKMS обновление ядра не требует переустановки VPN. На ARM с готовым модулем повторный запуск установщика ставит модуль под текущее ядро." } }
   ]
@@ -61,11 +61,11 @@
   "@context": "https://schema.org",
   "@type": "TechArticle",
   "headline": "Управление клиентами AmneziaWG из командной строки",
-  "description": "Все команды управления amneziawg-installer: добавление, удаление, список, перевыпуск, изменение, бэкап, восстановление, проверка, диагностика, перезапуск и починка модуля, плюс интерфейс JSON для скриптов и ботов.",
+  "description": "Все команды управления amneziawg-installer: добавление, удаление, список, перевыпуск, изменение, переименование, срок действия, порт, адрес выхода, block-ru, QR, бэкап, восстановление, проверка, диагностика, перезапуск и починка модуля, плюс интерфейс JSON для скриптов и ботов.",
   "inLanguage": "ru",
   "image": "https://bivlked.github.io/amneziawg-installer/assets/og-manage-ru.png",
   "datePublished": "2026-07-26",
-  "dateModified": "2026-08-25",
+  "dateModified": "2026-12-07",
   "author": { "@type": "Person", "name": "bivlked" },
   "publisher": { "@type": "Organization", "name": "amneziawg-installer", "logo": { "@type": "ImageObject", "url": "https://bivlked.github.io/amneziawg-installer/assets/apple-touch-icon.png" } },
   "mainEntityOfPage": "https://bivlked.github.io/amneziawg-installer/ru/manage/",
@@ -83,7 +83,7 @@
       amneziawg-installer
     </a>
     <nav class="nav-right" aria-label="Навигация по сайту">
-      <span class="lang-switch"><a aria-label="English" href="/amneziawg-installer/manage/">EN</a><a class="active" aria-current="page" aria-label="Русский" href="/amneziawg-installer/ru/manage/">RU</a></span>
+      <span class="lang-switch"><a aria-label="EN, English" href="/amneziawg-installer/manage/">EN</a><a class="active" aria-current="page" aria-label="RU, Русский" href="/amneziawg-installer/ru/manage/">RU</a></span>
       <a class="btn btn-sm" href="https://github.com/bivlked/amneziawg-installer">Звезда на GitHub</a>
     </nav>
   </div>
@@ -118,6 +118,10 @@
           <tr><td>Перевыпустить потерянный файл конфига (ключи остаются прежними)</td><td><code>regen phone</code></td></tr>
           <tr><td>Отрезать потерянный телефон или утёкший конфиг</td><td><code>remove phone</code>, затем <code>add phone</code></td></tr>
           <tr><td>Сделать бэкап перед любыми правками</td><td><code>backup</code></td></tr>
+          <tr><td>Показать QR-код клиента прямо в терминале</td><td><code>qr phone</code></td></tr>
+          <tr><td>Продлить гостю доступ ещё на неделю</td><td><code>expiry guest extend 7d</code></td></tr>
+          <tr><td>Переименовать клиента без новых ключей и конфигов</td><td><code>rename phone work-phone</code></td></tr>
+          <tr><td>Перевести сервер на другой UDP-порт (клиенты получат новые конфиги)</td><td><code>port 443</code></td></tr>
           <tr><td>Вернуть туннель после обновления ядра</td><td><code>repair-module</code></td></tr>
         </tbody>
       </table>
@@ -132,17 +136,23 @@
       <table class="dtable">
         <thead><tr><th>Команда</th><th>Что делает</th><th>JSON</th></tr></thead>
         <tbody>
-          <tr><td><code>add &lt;имя&gt; [имя2 ...]</code></td><td>Заводит клиента: ключи, конфиг, QR-код и <code>vpn://</code>-ссылка. Имён можно несколько сразу. <code>--expires=</code> выдаёт доступ на время, <code>--psk</code> добавляет PresharedKey.</td><td class="y">объект</td></tr>
+          <tr><td><code>add &lt;имя&gt; [имя2 ...]</code></td><td>Заводит клиента: ключи, конфиг, QR-код и <code>vpn://</code>-ссылка. Имён можно несколько сразу. <code>--expires=</code> выдаёт доступ на время, <code>--allowed-ips=</code> задаёт клиенту свои маршруты. Каждый новый клиент получает PresharedKey; <code>--no-psk</code> создаёт клиента без него.</td><td class="y">объект</td></tr>
           <tr><td><code>remove &lt;имя&gt; [имя2 ...]</code></td><td>Удаляет клиента и отзывает доступ. Имён можно несколько сразу.</td><td class="y">объект</td></tr>
-          <tr><td><code>list</code></td><td>Список клиентов. С <code>-v</code> подробнее; в JSON-виде есть ещё адрес IPv6 и машинный статус.</td><td class="y">массив</td></tr>
+          <tr><td><code>list</code></td><td>Список клиентов. С <code>-v</code> подробнее; в JSON-виде есть ещё адрес IPv6, машинный статус, срок действия и папка с файлами клиента (<code>dir</code>).</td><td class="y">массив</td></tr>
           <tr><td><code>stats</code></td><td>Трафик по каждому клиенту и время последнего хендшейка.</td><td class="y">массив</td></tr>
           <tr><td><code>regen [имя ...]</code></td><td>Перевыпускает файлы клиента, сохраняя ключи и адрес. <code>--reset-routes</code> сбрасывает маршрутизацию к текущему режиму.</td><td class="y">объект</td></tr>
+          <tr><td><code>port &lt;номер&gt;</code></td><td>Меняет UDP-порт сервера: файрвол, настройки и конфиги всех клиентов обновляются, при сбое изменения откатываются.</td><td class="y">объект</td></tr>
+          <tr><td><code>exit-ip &lt;IPv4|off&gt;</code></td><td>Задаёт адрес, с которого трафик клиентов выходит в интернет; конфиги клиентов не меняются. <a href="/amneziawg-installer/ru/exit-ip/">Как это работает</a>.</td><td class="y">объект</td></tr>
+          <tr><td><code>block-ru [on|off|update]</code></td><td>Закрывает клиентам доступ к российским адресам IPv4; без аргумента показывает состояние.</td><td class="y">объект</td></tr>
           <tr><td><code>modify &lt;имя&gt; &lt;параметр&gt; &lt;значение&gt;</code></td><td>Меняет отдельный параметр клиента.</td><td class="y">объект</td></tr>
+          <tr><td><code>rename &lt;старое&gt; &lt;новое&gt;</code></td><td>Переименовывает клиента; ключи, адрес и конфиг остаются прежними.</td><td class="y">объект</td></tr>
+          <tr><td><code>expiry &lt;имя&gt; [set|extend &lt;срок&gt;|clear]</code></td><td>Показывает, задаёт, продлевает или снимает срок действия клиента без новых ключей.</td><td class="y">объект</td></tr>
           <tr><td><code>backup</code></td><td>Создаёт резервную копию конфигурации сервера и набора клиентов.</td><td class="y">объект</td></tr>
           <tr><td><code>restore [файл]</code></td><td>Восстанавливает из копии и сообщает, был ли откат.</td><td class="y">объект</td></tr>
-          <tr><td><code>check</code></td><td>Состояние сервера: модуль, сервис, порт, файрвол. Алиас: <code>status</code>.</td><td class="y">объект</td></tr>
+          <tr><td><code>check</code></td><td>Состояние сервера: модуль, сервис, порт, файрвол, поколение протокола, версии скриптов, адреса входа и выхода, состояние block-ru. Алиас: <code>status</code>.</td><td class="y">объект</td></tr>
           <tr><td><code>diagnose</code></td><td>Самодиагностика: ядро, sysctl и UFW, а с <code>--carrier=</code> ещё и сверка обфускации с профилем мобильного оператора (<code>beeline_msk</code>, <code>yota_msk</code>, <code>tele2_msk</code>, <code>tele2_krasnoyarsk</code>, <code>tattelecom</code>, <code>megafon_regions</code>, <code>tmobile_us</code>).</td><td>только текст</td></tr>
-          <tr><td><code>show</code></td><td>Сырой вывод <code>awg show</code>.</td><td>только текст</td></tr>
+          <tr><td><code>show</code></td><td>Состояние <code>awg show</code> со скрытыми ключами.</td><td>только текст</td></tr>
+          <tr><td><code>qr &lt;имя&gt; [--vpn]</code></td><td>Показывает QR-код клиента в терминале; с <code>--vpn</code> - QR ссылки <code>vpn://</code> для Amnezia VPN.</td><td>только текст</td></tr>
           <tr><td><code>restart</code></td><td>Перезапускает сервис AmneziaWG.</td><td class="y">объект</td></tr>
           <tr><td><code>repair-module</code></td><td>Пересобирает модуль ядра после обновления ядра и возвращает туннель. Алиас: <code>repair</code>.</td><td class="y">объект</td></tr>
           <tr><td><code>help</code></td><td>Полная справка со всеми флагами.</td><td>только текст</td></tr>
@@ -190,7 +200,7 @@
         <p class="cap">Любой сбой, включая прерванное подтверждение:</p>
         <pre>{"command":"remove","ok":false,"error":"confirmation denied","rc":1}</pre>
       </div>
-      <p class="inline-note">Поле <code>error</code> - человекочитаемый текст, он бывает локализован. Машинные решения принимаются по <code>ok</code>, <code>rc</code> и <code>status</code>. Две ловушки. Первая: <code>repair-module.rc</code> - это внутренний код проверки модуля, а не код возврата процесса. Вторая: ошибка в аргументах тоже приходит конвертом, и в поле <code>command</code> окажется либо <code>help</code>, либо сама неизвестная команда, а не одно из 14 канонических имён. Алиасы приводятся к канону: в ответе всегда <code>check</code> и <code>repair-module</code>, как бы команду ни набрали.</p>
+      <p class="inline-note">Поле <code>error</code> - человекочитаемый текст, он бывает локализован. Машинные решения принимаются по <code>ok</code>, <code>rc</code> и <code>status</code>. Две ловушки. Первая: <code>repair-module.rc</code> - это внутренний код проверки модуля, а не код возврата процесса. Вторая: ошибка в аргументах тоже приходит конвертом, и в поле <code>command</code> окажется либо <code>help</code>, либо сама неизвестная команда, а не одно из канонических имён команд. Алиасы приводятся к канону: в ответе всегда <code>check</code> и <code>repair-module</code>, как бы команду ни набрали.</p>
     </div>
     <h3 class="mt">Машинные статусы клиента</h3>
     <p class="sub">Поле <code>status_code</code> есть и в <code>list --json</code>, и в <code>stats --json</code>. В отличие от статуса для человека, эти значения не зависят от языка скрипта.</p>
@@ -221,7 +231,7 @@
       <details><summary>Как удалить клиента и отозвать доступ?</summary><div class="answer">Командой <code>sudo bash /root/awg/manage_amneziawg.sh remove phone</code>. Ключ клиента убирается из конфигурации сервера, изменение применяется на работающем интерфейсе, поэтому старый конфиг перестаёт подключаться сразу и перевыпускать ничего не нужно. Имён тоже можно передать несколько: <code>remove phone laptop</code>.</div></details>
       <details><summary>Нужно ли перезапускать сервис после добавления или удаления клиента?</summary><div class="answer">Нет, команды <code>add</code> и <code>remove</code> применяют изменение к работающему интерфейсу сразу, через <code>awg syncconf</code>, и остальные подключённые клиенты остаются на связи. Перезапуск - это опция, а не обязательный шаг: <code>--apply-mode=restart</code> предусмотрен для случаев, когда горячее применение не подходит, и он обрывает все живые соединения, поэтому не является режимом по умолчанию.</div></details>
       <details><summary>Можно ли выдать доступ на время?</summary><div class="answer">Да, <code>add guest --expires=7d</code> создаёт клиента, который перестанет работать через указанный срок. Срок пишется как <code>Nh</code>, <code>Nd</code> или <code>Nw</code>: <code>12h</code>, <code>7d</code>, <code>4w</code>. Просроченных снимает cron, проверка идёт каждые пять минут, вручную чистить ничего не нужно.</div></details>
-      <details><summary>Можно ли управлять сервером из скрипта или бота?</summary><div class="answer">Да, через <code>--json</code>. Команды управления отвечают ровно одним JSON-документом на stdout, в том числе когда падают, а человеческие сообщения уходят в stderr. <code>list</code> и <code>stats</code> вместо объекта отдают массив, а <code>show</code> и <code>diagnose</code> флага не понимают. На этом интерфейсе уже работает сторонний телеграм-бот <a href="https://github.com/ekuraev/awgram">awgram</a>.</div></details>
+      <details><summary>Можно ли управлять сервером из скрипта или бота?</summary><div class="answer">Да, через <code>--json</code>. Команды управления отвечают ровно одним JSON-документом на stdout, в том числе когда падают, а человеческие сообщения уходят в stderr. <code>list</code> и <code>stats</code> вместо объекта отдают массив, а <code>show</code>, <code>diagnose</code> и <code>qr</code> флага не понимают. На этом интерфейсе уже работает сторонний телеграм-бот <a href="https://github.com/ekuraev/awgram">awgram</a>.</div></details>
       <details><summary>Что вернёт команда, если она завершилась ошибкой?</summary><div class="answer">Зависит от того, как именно она упала. Аварийный выход (падение, неверная опция, отказ от подтверждения) даёт <code>ok:false</code>, человекочитаемый <code>error</code> и <code>rc</code>. А пакетная команда вроде <code>add</code> вместо этого расписывает исход по каждому имени внутри <code>results[]</code> и ставит <code>ok:false</code>, поля <code>rc</code> там нет. Источник истины - код возврата процесса, <code>ok</code> его дублирует. Текст ошибки не парсить: решения принимать по <code>ok</code>, <code>rc</code> и <code>status</code>.</div></details>
       <details><summary>Сервер обновил ядро, и туннель перестал работать. Что делать?</summary><div class="answer">Командой <code>sudo bash /root/awg/manage_amneziawg.sh repair-module</code>. Она пересобирает модуль ядра через DKMS, загружает его и заново поднимает сервис. При установке через DKMS обновление ядра не требует переустановки VPN. На ARM с готовым модулем повторный запуск установщика ставит модуль под текущее ядро.</div></details>
     </div>
@@ -272,6 +282,7 @@
           <a href="/amneziawg-installer/ru/cascade/">Каскад из двух серверов</a>
           <a href="/amneziawg-installer/ru/warp-ru/">Российские сайты через VPN</a>
           <a href="/amneziawg-installer/ru/awg3/">Версии AmneziaWG</a>
+          <a href="/amneziawg-installer/ru/exit-ip/">Вход и выход на разных IP</a>
         </div>
         <div class="foot-links">
           <a href="/amneziawg-installer/ru/">Главная</a>
@@ -283,7 +294,7 @@
         </div>
         <p class="note">Открытый код под лицензией MIT. Если проект помог, звезда на GitHub поможет другим его найти.</p>
       </div>
-      <div class="lang-switch"><a aria-label="English" href="/amneziawg-installer/manage/">EN</a> <a class="active" aria-current="page" aria-label="Русский" href="/amneziawg-installer/ru/manage/">RU</a></div>
+      <div class="lang-switch"><a aria-label="EN, English" href="/amneziawg-installer/manage/">EN</a> <a class="active" aria-current="page" aria-label="RU, Русский" href="/amneziawg-installer/ru/manage/">RU</a></div>
     </div>
   </div>
 </footer>

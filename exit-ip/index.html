@@ -79,7 +79,7 @@
       "name": "Can the exit address be IPv6?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "No, the exit address is IPv4 only, and it does not combine with the IPv6 tunnel for clients (--allow-ipv6-tunnel): the installer and manage refuse that combination. In full-tunnel configs from my installer (issued or regenerated since v5.31.0) device IPv6 goes into the tunnel and stops there, so it does not bypass the exit. Older configs and split-tunnel setups (--route-amnezia, --route-custom) are worth checking yourself."
+        "text": "No, the exit address is IPv4 only, and it does not combine with the IPv6 tunnel for clients (--allow-ipv6-tunnel): the installer and manage refuse that combination. In full-tunnel configs from my installer (issued or regenerated since v5.31.0) device IPv6 goes into the tunnel and stops there, so it does not bypass the exit. Older configs and split-tunnel setups (--route-amnezia, --route-custom) are worth checking yourself. The known way around the exit is --client-ipv6-direct together with --route-amnezia: the device IPv6 then goes to the internet directly, and the installer does not stop you from combining it with --exit-ip."
       }
     },
     {
@@ -130,7 +130,7 @@
   "inLanguage": "en",
   "image": "https://bivlked.github.io/amneziawg-installer/assets/og-exit-ip.png",
   "datePublished": "2026-11-26",
-  "dateModified": "2026-11-26",
+  "dateModified": "2026-12-07",
   "author": {
     "@type": "Person",
     "name": "bivlked"
@@ -158,7 +158,7 @@
       amneziawg-installer
     </a>
     <nav class="nav-right" aria-label="Site navigation">
-      <span class="lang-switch"><a class="active" aria-current="page" aria-label="English" href="/amneziawg-installer/exit-ip/">EN</a><a aria-label="Русский" href="/amneziawg-installer/ru/exit-ip/">RU</a></span>
+      <span class="lang-switch"><a class="active" aria-current="page" aria-label="EN, English" href="/amneziawg-installer/exit-ip/">EN</a><a aria-label="RU, Русский" href="/amneziawg-installer/ru/exit-ip/">RU</a></span>
       <a class="btn btn-sm" href="https://github.com/bivlked/amneziawg-installer">Star on GitHub</a>
     </nav>
   </div>
@@ -305,7 +305,7 @@ network:
       <details><summary>Does this work with plain WireGuard?</summary><div class="answer">Yes, the mechanism is not specific to AmneziaWG: it is one Linux SNAT rule for the client subnet, placed above the MASQUERADE rule. My installer sets it up only for AmneziaWG, but the same rule works in the <code>PostUp</code> of a <code>wg-quick</code> config; the <a href="https://dev.to/bivlked/separate-entry-and-exit-ips-on-one-amneziawg-or-wireguard-server-b4l">step-by-step article</a> shows the manual version.</div></details>
       <details><summary>How is this different from a cascade?</summary><div class="answer">A separate exit needs one server with two IPv4 addresses, while a <a href="/amneziawg-installer/cascade/">cascade</a> links two servers. With two addresses on one server both belong to the same hoster and usually the same country. A cascade puts the exit on another machine, so the entry can be in Russia and the exit abroad, at the cost of a second VPS. In my cascade guide Russian traffic leaves straight from the entry server on purpose.</div></details>
       <details><summary>What happens if the exit address disappears from the server?</summary><div class="answer">Client traffic does not fall back to the entry address while the SNAT rule is in place: the rule keeps the exit as the source. Usually the connection just stops. On my test server it stalled after 9 to 28 seconds and came back within a couple of seconds once the address returned. <code>manage check</code> reports a missing exit address.</div></details>
-      <details><summary>Can the exit address be IPv6?</summary><div class="answer">No, the exit address is IPv4 only, and it does not combine with the IPv6 tunnel for clients (<code>--allow-ipv6-tunnel</code>): the installer and <code>manage</code> refuse that combination. In full-tunnel configs from my installer (issued or regenerated since v5.31.0) device IPv6 goes into the tunnel and stops there, so it does not bypass the exit. Older configs and split-tunnel setups (<code>--route-amnezia</code>, <code>--route-custom</code>) are worth checking yourself.</div></details>
+      <details><summary>Can the exit address be IPv6?</summary><div class="answer">No, the exit address is IPv4 only, and it does not combine with the IPv6 tunnel for clients (<code>--allow-ipv6-tunnel</code>): the installer and <code>manage</code> refuse that combination. In full-tunnel configs from my installer (issued or regenerated since v5.31.0) device IPv6 goes into the tunnel and stops there, so it does not bypass the exit. Older configs and split-tunnel setups (<code>--route-amnezia</code>, <code>--route-custom</code>) are worth checking yourself. The known way around the exit is <code>--client-ipv6-direct</code> together with <code>--route-amnezia</code>: the device IPv6 then goes to the internet directly, and the installer does not stop you from combining it with <code>--exit-ip</code>.</div></details>
       <details><summary>Where do I get a second IP address?</summary><div class="answer">A second IPv4 address for the same server comes from your hosting provider, usually as a paid add-on. Sometimes the hoster only assigns it, and you add it to the interface yourself, for example with netplan. Check that the address is really there with <code>ip -br addr</code> before setting it as the exit.</div></details>
       <details><summary>What happens to connections that are already open when the exit changes?</summary><div class="answer">Open connections do not move to the new exit address on their own. If <code>conntrack</code> is on the server, <code>manage exit-ip</code> tries to drop their entries, and apps have to reconnect through the new exit. Without it a long download or a call keeps the old address until it reconnects. Install it beforehand with <code>sudo apt update &amp;&amp; sudo apt install conntrack</code>.</div></details>
     </div>
@@ -350,6 +350,7 @@ network:
           <a href="/amneziawg-installer/cascade/">Two-server cascade</a>
           <a href="/amneziawg-installer/manage/">Client management</a>
           <a href="/amneziawg-installer/awg3/">AmneziaWG versions</a>
+          <a href="/amneziawg-installer/warp-ru/">Russian sites via VPN</a>
         </div>
         <div class="foot-links">
           <a href="/amneziawg-installer/">Home</a>
@@ -360,7 +361,7 @@ network:
         </div>
         <p class="note">Open source under the MIT license. If the project helped you, a star on GitHub helps others find it.</p>
       </div>
-      <div class="lang-switch"><a class="active" aria-current="page" aria-label="English" href="/amneziawg-installer/exit-ip/">EN</a> <a aria-label="Русский" href="/amneziawg-installer/ru/exit-ip/">RU</a></div>
+      <div class="lang-switch"><a class="active" aria-current="page" aria-label="EN, English" href="/amneziawg-installer/exit-ip/">EN</a> <a aria-label="RU, Русский" href="/amneziawg-installer/ru/exit-ip/">RU</a></div>
     </div>
   </div>
 </footer>

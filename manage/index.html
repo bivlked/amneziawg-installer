@@ -40,7 +40,7 @@
     { "@type": "Question", "name": "How do I remove a client and revoke access?", "acceptedAnswer": { "@type": "Answer", "text": "Run sudo bash /root/awg/manage_amneziawg.sh remove phone. The client key is dropped from the server config and the change is applied to the running interface, so the old config stops connecting right away and there is nothing to reissue. Several names work here too: remove phone laptop." } },
     { "@type": "Question", "name": "Do I need to restart the service after adding or removing a client?", "acceptedAnswer": { "@type": "Answer", "text": "No, add and remove apply the change to the running interface right away, through awg syncconf, and the other connected clients stay connected. A restart is an option, not a required step: --apply-mode=restart is there for cases where hot apply is not suitable, and it does drop every live connection, which is why it is not the default." } },
     { "@type": "Question", "name": "Can I give someone temporary access?", "acceptedAnswer": { "@type": "Answer", "text": "Yes, add guest --expires=7d creates a client that stops working after the given period. A duration is written as Nh, Nd or Nw: 12h, 7d, 4w. A cron job checks every five minutes and removes what has expired, so nothing has to be cleaned up by hand." } },
-    { "@type": "Question", "name": "Can I manage the server from a script or a bot?", "acceptedAnswer": { "@type": "Answer", "text": "Yes, through --json. Management commands reply with exactly one JSON document on stdout, including when they fail, and human messages go to stderr. list and stats return a plain array instead, and show and diagnose do not take the flag. A third-party Telegram bot, awgram, already runs on this interface." } },
+    { "@type": "Question", "name": "Can I manage the server from a script or a bot?", "acceptedAnswer": { "@type": "Answer", "text": "Yes, through --json. Management commands reply with exactly one JSON document on stdout, including when they fail, and human messages go to stderr. list and stats return a plain array instead, and show, diagnose and qr do not take the flag. A third-party Telegram bot, awgram, already runs on this interface." } },
     { "@type": "Question", "name": "What does a command return when it fails?", "acceptedAnswer": { "@type": "Answer", "text": "It depends on how it failed. An emergency exit (a crash, a bad option, a refused confirmation) returns ok:false with a human-readable error and rc. A batch command such as add instead reports the outcome per name inside results[] and sets ok:false, with no rc field. The process exit code is authoritative and ok mirrors it. Do not parse the error text: decide from ok, rc and status." } },
     { "@type": "Question", "name": "The kernel was upgraded and the tunnel stopped working. What now?", "acceptedAnswer": { "@type": "Answer", "text": "Run sudo bash /root/awg/manage_amneziawg.sh repair-module. It rebuilds the kernel module through DKMS, loads it and starts the service again. On the DKMS path a kernel upgrade does not require reinstalling the VPN. On the ARM prebuilt path, running the installer again installs the module for the current kernel." } }
   ]
@@ -61,11 +61,11 @@
   "@context": "https://schema.org",
   "@type": "TechArticle",
   "headline": "Managing AmneziaWG clients from the command line",
-  "description": "Every management command of amneziawg-installer: add, remove, list, regenerate, modify, backup, restore, check, diagnose, restart and repair, plus the JSON interface for scripts and bots.",
+  "description": "Every management command of amneziawg-installer: add, remove, list, regenerate, modify, rename, expiry, port, exit address, block-ru, QR, backup, restore, check, diagnose, restart and repair, plus the JSON interface for scripts and bots.",
   "inLanguage": "en",
   "image": "https://bivlked.github.io/amneziawg-installer/assets/og-manage.png",
   "datePublished": "2026-07-26",
-  "dateModified": "2026-08-25",
+  "dateModified": "2026-12-07",
   "author": { "@type": "Person", "name": "bivlked" },
   "publisher": { "@type": "Organization", "name": "amneziawg-installer", "logo": { "@type": "ImageObject", "url": "https://bivlked.github.io/amneziawg-installer/assets/apple-touch-icon.png" } },
   "mainEntityOfPage": "https://bivlked.github.io/amneziawg-installer/manage/",
@@ -83,7 +83,7 @@
       amneziawg-installer
     </a>
     <nav class="nav-right" aria-label="Site navigation">
-      <span class="lang-switch"><a class="active" aria-current="page" aria-label="English" href="/amneziawg-installer/manage/">EN</a><a aria-label="Русский" href="/amneziawg-installer/ru/manage/">RU</a></span>
+      <span class="lang-switch"><a class="active" aria-current="page" aria-label="EN, English" href="/amneziawg-installer/manage/">EN</a><a aria-label="RU, Русский" href="/amneziawg-installer/ru/manage/">RU</a></span>
       <a class="btn btn-sm" href="https://github.com/bivlked/amneziawg-installer">Star on GitHub</a>
     </nav>
   </div>
@@ -118,6 +118,10 @@
           <tr><td>Reissue a config file you lost (the keys stay the same)</td><td><code>regen phone</code></td></tr>
           <tr><td>Cut off a lost phone or a leaked config</td><td><code>remove phone</code>, then <code>add phone</code></td></tr>
           <tr><td>Back up before touching anything</td><td><code>backup</code></td></tr>
+          <tr><td>Show a client QR code right in the terminal</td><td><code>qr phone</code></td></tr>
+          <tr><td>Give the guest another week</td><td><code>expiry guest extend 7d</code></td></tr>
+          <tr><td>Rename a client without new keys or configs</td><td><code>rename phone work-phone</code></td></tr>
+          <tr><td>Move the server to another UDP port (clients get new configs)</td><td><code>port 443</code></td></tr>
           <tr><td>Bring the tunnel back after a kernel upgrade</td><td><code>repair-module</code></td></tr>
         </tbody>
       </table>
@@ -132,17 +136,23 @@
       <table class="dtable">
         <thead><tr><th>Command</th><th>What it does</th><th>JSON</th></tr></thead>
         <tbody>
-          <tr><td><code>add &lt;name&gt; [name2 ...]</code></td><td>Adds a client: keys, config, QR code and a <code>vpn://</code> link. Several names at once. <code>--expires=</code> for time-limited access, <code>--psk</code> for a PresharedKey.</td><td class="y">object</td></tr>
+          <tr><td><code>add &lt;name&gt; [name2 ...]</code></td><td>Adds a client: keys, config, QR code and a <code>vpn://</code> link. Several names at once. <code>--expires=</code> for time-limited access, <code>--allowed-ips=</code> for routes of its own. Every new client gets a PresharedKey; <code>--no-psk</code> creates one without it.</td><td class="y">object</td></tr>
           <tr><td><code>remove &lt;name&gt; [name2 ...]</code></td><td>Removes a client and revokes its access. Several names at once.</td><td class="y">object</td></tr>
-          <tr><td><code>list</code></td><td>Lists clients. <code>-v</code> adds detail; the JSON form also carries the IPv6 address and a machine-stable status.</td><td class="y">array</td></tr>
+          <tr><td><code>list</code></td><td>Lists clients. <code>-v</code> adds detail; the JSON form also carries the IPv6 address, a machine-stable status, the expiry and the folder of the client files (<code>dir</code>).</td><td class="y">array</td></tr>
           <tr><td><code>stats</code></td><td>Per-client traffic and last handshake.</td><td class="y">array</td></tr>
           <tr><td><code>regen [name ...]</code></td><td>Regenerates the client files, keeping the keys and the address. <code>--reset-routes</code> resets the routing to the current mode.</td><td class="y">object</td></tr>
+          <tr><td><code>port &lt;number&gt;</code></td><td>Changes the server UDP port: firewall, settings and every client config are updated, with a rollback if something fails.</td><td class="y">object</td></tr>
+          <tr><td><code>exit-ip &lt;IPv4|off&gt;</code></td><td>Sets the address client traffic leaves from; client configs stay the same. <a href="/amneziawg-installer/exit-ip/">How it works</a>.</td><td class="y">object</td></tr>
+          <tr><td><code>block-ru [on|off|update]</code></td><td>Blocks client access to Russian IPv4 addresses; with no argument shows the state.</td><td class="y">object</td></tr>
           <tr><td><code>modify &lt;name&gt; &lt;param&gt; &lt;value&gt;</code></td><td>Changes a single client parameter.</td><td class="y">object</td></tr>
+          <tr><td><code>rename &lt;old&gt; &lt;new&gt;</code></td><td>Renames a client; keys, address and config stay the same.</td><td class="y">object</td></tr>
+          <tr><td><code>expiry &lt;name&gt; [set|extend &lt;time&gt;|clear]</code></td><td>Shows, sets, extends or clears a client expiry without new keys.</td><td class="y">object</td></tr>
           <tr><td><code>backup</code></td><td>Creates a backup of the server config and the client set.</td><td class="y">object</td></tr>
           <tr><td><code>restore [file]</code></td><td>Restores from a backup and reports whether a rollback happened.</td><td class="y">object</td></tr>
-          <tr><td><code>check</code></td><td>Server health: module, service, port, firewall. Alias: <code>status</code>.</td><td class="y">object</td></tr>
+          <tr><td><code>check</code></td><td>Server health: module, service, port, firewall, protocol generation, script versions, entry and exit addresses, the block-ru state. Alias: <code>status</code>.</td><td class="y">object</td></tr>
           <tr><td><code>diagnose</code></td><td>Self-troubleshooting: kernel, sysctl and UFW, plus <code>--carrier=</code> to compare the obfuscation against a mobile-carrier profile (<code>beeline_msk</code>, <code>yota_msk</code>, <code>tele2_msk</code>, <code>tele2_krasnoyarsk</code>, <code>tattelecom</code>, <code>megafon_regions</code>, <code>tmobile_us</code>).</td><td>human only</td></tr>
-          <tr><td><code>show</code></td><td>Raw <code>awg show</code> output.</td><td>human only</td></tr>
+          <tr><td><code>show</code></td><td><code>awg show</code> status with the keys masked.</td><td>human only</td></tr>
+          <tr><td><code>qr &lt;name&gt; [--vpn]</code></td><td>Prints the client QR code in the terminal; with <code>--vpn</code> the <code>vpn://</code> link QR for Amnezia VPN.</td><td>human only</td></tr>
           <tr><td><code>restart</code></td><td>Restarts the AmneziaWG service.</td><td class="y">object</td></tr>
           <tr><td><code>repair-module</code></td><td>Rebuilds the kernel module after a kernel upgrade and brings the tunnel back. Alias: <code>repair</code>.</td><td class="y">object</td></tr>
           <tr><td><code>help</code></td><td>Full usage with every flag.</td><td>human only</td></tr>
@@ -190,7 +200,7 @@
         <p class="cap">Any failure, including an aborted confirmation:</p>
         <pre>{"command":"remove","ok":false,"error":"confirmation denied","rc":1}</pre>
       </div>
-      <p class="inline-note">The <code>error</code> field is human-readable text and may be localized. In code, decide from <code>ok</code>, <code>rc</code> and <code>status</code> instead. Two traps. First, <code>repair-module.rc</code> is the internal module-check code, not the process exit code. Second, a usage error also comes back as an envelope, and <code>command</code> then holds either <code>help</code> or the unknown command itself rather than one of the 14 canonical names. Aliases are canonicalized: the reply always says <code>check</code> and <code>repair-module</code>, however the command was typed.</p>
+      <p class="inline-note">The <code>error</code> field is human-readable text and may be localized. In code, decide from <code>ok</code>, <code>rc</code> and <code>status</code> instead. Two traps. First, <code>repair-module.rc</code> is the internal module-check code, not the process exit code. Second, a usage error also comes back as an envelope, and <code>command</code> then holds either <code>help</code> or the unknown command itself rather than one of the canonical command names. Aliases are canonicalized: the reply always says <code>check</code> and <code>repair-module</code>, however the command was typed.</p>
     </div>
     <h3 class="mt">Client status codes</h3>
     <p class="sub">The <code>status_code</code> field is present in both <code>list --json</code> and <code>stats --json</code>. Unlike the human-facing status, these values do not depend on the language of the script.</p>
@@ -221,7 +231,7 @@
       <details><summary>How do I remove a client and revoke access?</summary><div class="answer">Run <code>sudo bash /root/awg/manage_amneziawg.sh remove phone</code>. The client key is dropped from the server config and the change is applied to the running interface, so the old config stops connecting right away and there is nothing to reissue. Several names work here too: <code>remove phone laptop</code>.</div></details>
       <details><summary>Do I need to restart the service after adding or removing a client?</summary><div class="answer">No, <code>add</code> and <code>remove</code> apply the change to the running interface right away, through <code>awg syncconf</code>, and the other connected clients stay connected. A restart is an option, not a required step: <code>--apply-mode=restart</code> is there for cases where hot apply is not suitable, and it does drop every live connection, which is why it is not the default.</div></details>
       <details><summary>Can I give someone temporary access?</summary><div class="answer">Yes, <code>add guest --expires=7d</code> creates a client that stops working after the given period. A duration is written as <code>Nh</code>, <code>Nd</code> or <code>Nw</code>: <code>12h</code>, <code>7d</code>, <code>4w</code>. A cron job checks every five minutes and removes what has expired, so nothing has to be cleaned up by hand.</div></details>
-      <details><summary>Can I manage the server from a script or a bot?</summary><div class="answer">Yes, through <code>--json</code>. Management commands reply with exactly one JSON document on stdout, including when they fail, and human messages go to stderr. <code>list</code> and <code>stats</code> return a plain array instead, and <code>show</code> and <code>diagnose</code> do not take the flag. A third-party Telegram bot, <a href="https://github.com/ekuraev/awgram">awgram</a>, already runs on this interface.</div></details>
+      <details><summary>Can I manage the server from a script or a bot?</summary><div class="answer">Yes, through <code>--json</code>. Management commands reply with exactly one JSON document on stdout, including when they fail, and human messages go to stderr. <code>list</code> and <code>stats</code> return a plain array instead, and <code>show</code>, <code>diagnose</code> and <code>qr</code> do not take the flag. A third-party Telegram bot, <a href="https://github.com/ekuraev/awgram">awgram</a>, already runs on this interface.</div></details>
       <details><summary>What does a command return when it fails?</summary><div class="answer">It depends on how it failed. An emergency exit (a crash, a bad option, a refused confirmation) returns <code>ok:false</code> with a human-readable <code>error</code> and <code>rc</code>. A batch command such as <code>add</code> instead reports the outcome per name inside <code>results[]</code> and sets <code>ok:false</code>, with no <code>rc</code> field. The process exit code is authoritative and <code>ok</code> mirrors it. Do not parse the error text: decide from <code>ok</code>, <code>rc</code> and <code>status</code>.</div></details>
       <details><summary>The kernel was upgraded and the tunnel stopped working. What now?</summary><div class="answer">Run <code>sudo bash /root/awg/manage_amneziawg.sh repair-module</code>. It rebuilds the kernel module through DKMS, loads it and starts the service again. On the DKMS path a kernel upgrade does not require reinstalling the VPN. On the ARM prebuilt path, running the installer again installs the module for the current kernel.</div></details>
     </div>
@@ -272,6 +282,7 @@
           <a href="/amneziawg-installer/cascade/">Two-server cascade</a>
           <a href="/amneziawg-installer/warp-ru/">Russian sites via VPN</a>
           <a href="/amneziawg-installer/awg3/">AmneziaWG versions</a>
+          <a href="/amneziawg-installer/exit-ip/">Entry and exit IPs</a>
         </div>
         <div class="foot-links">
           <a href="/amneziawg-installer/">Home</a>
@@ -283,7 +294,7 @@
         </div>
         <p class="note">Open source under the MIT license. If the project helped you, a star on GitHub helps others find it.</p>
       </div>
-      <div class="lang-switch"><a class="active" aria-current="page" aria-label="English" href="/amneziawg-installer/manage/">EN</a> <a aria-label="Русский" href="/amneziawg-installer/ru/manage/">RU</a></div>
+      <div class="lang-switch"><a class="active" aria-current="page" aria-label="EN, English" href="/amneziawg-installer/manage/">EN</a> <a aria-label="RU, Русский" href="/amneziawg-installer/ru/manage/">RU</a></div>
     </div>
   </div>
 </footer>

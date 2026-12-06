@@ -64,7 +64,7 @@
   "inLanguage": "en",
   "image": "https://bivlked.github.io/amneziawg-installer/assets/og-warp.png",
   "datePublished": "2026-07-30",
-  "dateModified": "2026-07-30",
+  "dateModified": "2026-12-07",
   "author": { "@type": "Person", "name": "bivlked" },
   "publisher": { "@type": "Organization", "name": "amneziawg-installer", "logo": { "@type": "ImageObject", "url": "https://bivlked.github.io/amneziawg-installer/assets/apple-touch-icon.png" } },
   "mainEntityOfPage": "https://bivlked.github.io/amneziawg-installer/warp-ru/",
@@ -82,7 +82,7 @@
       amneziawg-installer
     </a>
     <nav class="nav-right" aria-label="Site navigation">
-      <span class="lang-switch"><a class="active" aria-current="page" aria-label="English" href="/amneziawg-installer/warp-ru/">EN</a><a aria-label="Русский" href="/amneziawg-installer/ru/warp-ru/">RU</a></span>
+      <span class="lang-switch"><a class="active" aria-current="page" aria-label="EN, English" href="/amneziawg-installer/warp-ru/">EN</a><a aria-label="RU, Русский" href="/amneziawg-installer/ru/warp-ru/">RU</a></span>
       <a class="btn btn-sm" href="https://github.com/bivlked/amneziawg-installer">Star on GitHub</a>
     </nav>
   </div>
@@ -195,9 +195,9 @@
   <div class="wrap">
     <h2>Tested end to end</h2>
     <p class="sub">A user sent it in, I reproduced it end to end on my own box.</p>
-    <p>The setup is by @alexfiu4-cyber, discussed in issue #103. I assembled it on a lab server from start to finish on top of a normal amneziawg-installer install on Ubuntu 24.04: the BGP session came up, around 11,800 networks landed in the routing table, a client behind the tunnel became visible to Russian services from a Cloudflare address and to the rest of the world from the server address. Along the way two places turned out not to work as published, and both are covered in the guide. The guide also includes a table showing what happens in each failure scenario, including the unpleasant case where no fallback to the direct exit happens.</p>
+    <p>The setup is by @alexfiu4-cyber, discussed in issue #103. I assembled it on a lab server from start to finish on top of a normal amneziawg-installer install on Ubuntu 24.04, on a 2.0 server before 3.1 became the default (on a 3.1 server I have not rerun it yet): the BGP session came up, around 11,800 networks landed in the routing table, a client behind the tunnel became visible to Russian services from a Cloudflare address and to the rest of the world from the server address. Along the way two places turned out not to work as published, and both are covered in the guide. The guide also includes a table showing what happens in each failure scenario, including the unpleasant case where no fallback to the direct exit happens.</p>
     <div class="cta-row">
-      <a class="btn" href="https://github.com/bivlked/amneziawg-installer/issues/103">Discussion #103</a>
+      <a class="btn" href="https://github.com/bivlked/amneziawg-installer/issues/103">Issue #103</a>
     </div>
   </div>
 </section>
@@ -262,6 +262,7 @@
           <a href="/amneziawg-installer/cascade/">Two-server cascade</a>
           <a href="/amneziawg-installer/manage/">Client management</a>
           <a href="/amneziawg-installer/awg3/">AmneziaWG versions</a>
+          <a href="/amneziawg-installer/exit-ip/">Entry and exit IPs</a>
         </div>
         <div class="foot-links">
           <a href="/amneziawg-installer/">Home</a>
@@ -273,7 +274,7 @@
         </div>
         <p class="note">Open source under the MIT license. If the project helped you, a star on GitHub helps others find it.</p>
       </div>
-      <div class="lang-switch"><a class="active" aria-current="page" aria-label="English" href="/amneziawg-installer/warp-ru/">EN</a> <a aria-label="Русский" href="/amneziawg-installer/ru/warp-ru/">RU</a></div>
+      <div class="lang-switch"><a class="active" aria-current="page" aria-label="EN, English" href="/amneziawg-installer/warp-ru/">EN</a> <a aria-label="RU, Русский" href="/amneziawg-installer/ru/warp-ru/">RU</a></div>
     </div>
   </div>
 </footer>

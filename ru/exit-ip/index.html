@@ -79,7 +79,7 @@
       "name": "Может ли адрес выхода быть IPv6?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Нет, адрес выхода только IPv4, и с IPv6-туннелем клиентов (--allow-ipv6-tunnel) он не сочетается: установщик и manage откажут. В конфигах моего установщика с полным туннелем (выданы или перевыпущены начиная с v5.31.0) IPv6 устройства уходит в туннель и там останавливается, поэтому мимо выхода не идёт. Старые конфиги и раздельный туннель (--route-amnezia, --route-custom) лучше проверить самому."
+        "text": "Нет, адрес выхода только IPv4, и с IPv6-туннелем клиентов (--allow-ipv6-tunnel) он не сочетается: установщик и manage откажут. В конфигах моего установщика с полным туннелем (выданы или перевыпущены начиная с v5.31.0) IPv6 устройства уходит в туннель и там останавливается, поэтому мимо выхода не идёт. Старые конфиги и раздельный туннель (--route-amnezia, --route-custom) лучше проверить самому. Известный путь в обход выхода - --client-ipv6-direct вместе с --route-amnezia: IPv6 устройства тогда идёт в интернет напрямую, и установщик не мешает сочетать его с --exit-ip."
       }
     },
     {
@@ -130,7 +130,7 @@
   "inLanguage": "ru",
   "image": "https://bivlked.github.io/amneziawg-installer/assets/og-exit-ip-ru.png",
   "datePublished": "2026-11-26",
-  "dateModified": "2026-11-26",
+  "dateModified": "2026-12-07",
   "author": {
     "@type": "Person",
     "name": "bivlked"
@@ -158,7 +158,7 @@
       amneziawg-installer
     </a>
     <nav class="nav-right" aria-label="Навигация по сайту">
-      <span class="lang-switch"><a aria-label="English" href="/amneziawg-installer/exit-ip/">EN</a><a class="active" aria-current="page" aria-label="Русский" href="/amneziawg-installer/ru/exit-ip/">RU</a></span>
+      <span class="lang-switch"><a aria-label="EN, English" href="/amneziawg-installer/exit-ip/">EN</a><a class="active" aria-current="page" aria-label="RU, Русский" href="/amneziawg-installer/ru/exit-ip/">RU</a></span>
       <a class="btn btn-sm" href="https://github.com/bivlked/amneziawg-installer">Поставить звезду</a>
     </nav>
   </div>
@@ -305,7 +305,7 @@ network:
       <details><summary>Это работает с обычным WireGuard?</summary><div class="answer">Да, механизм не привязан к AmneziaWG: это одно правило SNAT в Linux для подсети клиентов, выше правила MASQUERADE. Мой установщик настраивает его только для AmneziaWG, но то же правило работает в <code>PostUp</code> конфига <code>wg-quick</code>; ручной вариант разобран в <a href="https://habr.com/ru/articles/1111468/">статье на Хабре</a>.</div></details>
       <details><summary>Чем это отличается от каскада?</summary><div class="answer">Отдельному выходу нужен один сервер с двумя IPv4, а <a href="/amneziawg-installer/ru/cascade/">каскад</a> связывает два сервера. При двух адресах на одном сервере оба принадлежат одному хостеру и обычно одной стране. Каскад выносит выход на другую машину: вход может быть в России, а выход за границей, ценой второго VPS. В моей инструкции по каскаду российский трафик намеренно уходит прямо с сервера-входа.</div></details>
       <details><summary>Что будет, если адрес выхода пропадёт с сервера?</summary><div class="answer">Пока правило SNAT на месте, трафик клиентов не уйдёт через адрес входа: правило всё равно ставит источником адрес выхода. Обычно связь просто встаёт. На моём тестовом сервере это заняло от 9 до 28 секунд, а после возврата адреса связь вернулась за пару секунд. Пропавший адрес выхода показывает <code>manage check</code>.</div></details>
-      <details><summary>Может ли адрес выхода быть IPv6?</summary><div class="answer">Нет, адрес выхода только IPv4, и с IPv6-туннелем клиентов (<code>--allow-ipv6-tunnel</code>) он не сочетается: установщик и <code>manage</code> откажут. В конфигах моего установщика с полным туннелем (выданы или перевыпущены начиная с v5.31.0) IPv6 устройства уходит в туннель и там останавливается, поэтому мимо выхода не идёт. Старые конфиги и раздельный туннель (<code>--route-amnezia</code>, <code>--route-custom</code>) лучше проверить самому.</div></details>
+      <details><summary>Может ли адрес выхода быть IPv6?</summary><div class="answer">Нет, адрес выхода только IPv4, и с IPv6-туннелем клиентов (<code>--allow-ipv6-tunnel</code>) он не сочетается: установщик и <code>manage</code> откажут. В конфигах моего установщика с полным туннелем (выданы или перевыпущены начиная с v5.31.0) IPv6 устройства уходит в туннель и там останавливается, поэтому мимо выхода не идёт. Старые конфиги и раздельный туннель (<code>--route-amnezia</code>, <code>--route-custom</code>) лучше проверить самому. Известный путь в обход выхода - <code>--client-ipv6-direct</code> вместе с <code>--route-amnezia</code>: IPv6 устройства тогда идёт в интернет напрямую, и установщик не мешает сочетать его с <code>--exit-ip</code>.</div></details>
       <details><summary>Где взять второй IP-адрес?</summary><div class="answer">У хостера: дополнительный IPv4 для того же VPS обычно продаётся платной опцией. Иногда хостер только выделяет адрес, а прописать его на интерфейсе нужно самому, например через netplan. Прежде чем делать адрес выходом, проверьте командой <code>ip -br addr</code>, что он действительно на интерфейсе.</div></details>
       <details><summary>Что будет с уже открытыми соединениями при смене выхода?</summary><div class="answer">Открытые соединения сами на новый адрес выхода не переходят. Если на сервере есть <code>conntrack</code>, <code>manage exit-ip</code> пытается удалить их записи, и приложениям приходится подключиться заново через новый выход. Без утилиты долгая загрузка или звонок сохраняют прежний адрес до переподключения. Поставьте её заранее: <code>sudo apt update &amp;&amp; sudo apt install conntrack</code>.</div></details>
     </div>
@@ -350,6 +350,7 @@ network:
           <a href="/amneziawg-installer/ru/cascade/">Каскад из двух серверов</a>
           <a href="/amneziawg-installer/ru/manage/">Управление клиентами</a>
           <a href="/amneziawg-installer/ru/awg3/">Версии AmneziaWG</a>
+          <a href="/amneziawg-installer/ru/warp-ru/">Российские сайты через VPN</a>
         </div>
         <div class="foot-links">
           <a href="/amneziawg-installer/ru/">Главная</a>
@@ -360,7 +361,7 @@ network:
         </div>
         <p class="note">Открытый код под лицензией MIT. Если проект помог - звезда на GitHub помогает другим его найти.</p>
       </div>
-      <div class="lang-switch"><a aria-label="English" href="/amneziawg-installer/exit-ip/">EN</a> <a class="active" aria-current="page" aria-label="Русский" href="/amneziawg-installer/ru/exit-ip/">RU</a></div>
+      <div class="lang-switch"><a aria-label="EN, English" href="/amneziawg-installer/exit-ip/">EN</a> <a class="active" aria-current="page" aria-label="RU, Русский" href="/amneziawg-installer/ru/exit-ip/">RU</a></div>
     </div>
   </div>
 </footer>
