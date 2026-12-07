@@ -595,7 +595,7 @@ _awg_dir_remove() {
         inner=$(findmnt -rn -o TARGET 2>/dev/null | awk -v d="$AWG_DIR/" 'index($0, d) == 1')
     fi
     if [[ -n "$inner" ]]; then
-        log_error "Mounted inside $AWG_DIR: ${inner//$'\n'/, }. The directory is not removed, so as not to wipe what is mounted. Unmount it and remove the directory yourself: rm -rf $AWG_DIR"
+        log_error "Mounted inside $AWG_DIR: ${inner//$'\n'/, }. The directory is not removed, so as not to wipe what is mounted. Unmount it and run again: sudo bash $0 --uninstall"
         return 1
     fi
     if mountpoint -q "$AWG_DIR" 2>/dev/null; then
@@ -606,7 +606,7 @@ _awg_dir_remove() {
         [[ -e "$AWG_DIR" || -L "$AWG_DIR" ]] || gone=1
     fi
     if (( ! gone )); then
-        log_error "$AWG_DIR was not removed completely. Remove the rest yourself: rm -rf $AWG_DIR"
+        log_error "$AWG_DIR was not removed completely. Fix the cause and run again: sudo bash $0 --uninstall (or remove the rest yourself: rm -rf $AWG_DIR)"
         return 1
     fi
     if [[ "${_AWG_DIR_CUSTOM:-0}" -eq 1 ]] && ! rm -f "$f"; then
@@ -6227,10 +6227,13 @@ step_uninstall() {
     log "Removing cron and scripts..."
     _uninstall_block_ru
     rm -f /etc/cron.d/awg-expiry 2>/dev/null
-    log "=== UNINSTALL COMPLETED ==="
-    # Copy log and remove working directory
+    log "Removing the work directory $AWG_DIR..."
+    # The copy of the log is taken before the directory goes; the last line after
+    # the removal goes to the copy and the screen, not through log: log_msg would
+    # create the log directory again.
     cp "$LOG_FILE" "$HOME/awg_uninstall.log" 2>/dev/null || true
     _awg_dir_remove || exit 1
+    printf '%s\n' "[$(date +'%F %T')] INFO: === UNINSTALL COMPLETED ===" | tee -a "$HOME/awg_uninstall.log" 2>/dev/null || true
     exit 0
 }
 

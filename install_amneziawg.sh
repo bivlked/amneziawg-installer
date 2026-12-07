@@ -582,7 +582,7 @@ _awg_dir_remove() {
         inner=$(findmnt -rn -o TARGET 2>/dev/null | awk -v d="$AWG_DIR/" 'index($0, d) == 1')
     fi
     if [[ -n "$inner" ]]; then
-        log_error "Внутри $AWG_DIR смонтировано: ${inner//$'\n'/, }. Папку не удаляю, чтобы не стереть смонтированное. Отмонтируйте и удалите её сами: rm -rf $AWG_DIR"
+        log_error "Внутри $AWG_DIR смонтировано: ${inner//$'\n'/, }. Папку не удаляю, чтобы не стереть смонтированное. Отмонтируйте и повторите: sudo bash $0 --uninstall"
         return 1
     fi
     if mountpoint -q "$AWG_DIR" 2>/dev/null; then
@@ -593,7 +593,7 @@ _awg_dir_remove() {
         [[ -e "$AWG_DIR" || -L "$AWG_DIR" ]] || gone=1
     fi
     if (( ! gone )); then
-        log_error "Папка $AWG_DIR удалена не полностью. Удалите остаток сами: rm -rf $AWG_DIR"
+        log_error "Папка $AWG_DIR удалена не полностью. Устраните причину и повторите: sudo bash $0 --uninstall (или удалите остаток сами: rm -rf $AWG_DIR)"
         return 1
     fi
     if [[ "${_AWG_DIR_CUSTOM:-0}" -eq 1 ]] && ! rm -f "$f"; then
@@ -6105,10 +6105,12 @@ step_uninstall() {
     log "Удаление cron и скриптов..."
     _uninstall_block_ru
     rm -f /etc/cron.d/awg-expiry 2>/dev/null
-    log "=== ДЕИНСТАЛЛЯЦИЯ ЗАВЕРШЕНА ==="
-    # Копируем лог и удаляем рабочую директорию
+    log "Удаление рабочей папки $AWG_DIR..."
+    # Копия лога снимается до удаления папки; последняя строка после удаления
+    # пишется в копию и на экран, а не через log: log_msg создал бы папку лога снова.
     cp "$LOG_FILE" "$HOME/awg_uninstall.log" 2>/dev/null || true
     _awg_dir_remove || exit 1
+    printf '%s\n' "[$(date +'%F %T')] INFO: === ДЕИНСТАЛЛЯЦИЯ ЗАВЕРШЕНА ===" | tee -a "$HOME/awg_uninstall.log" 2>/dev/null || true
     exit 0
 }
 

@@ -67,6 +67,7 @@ _uninstall() {
             | sed "s#< /dev/tty#<\\&9#g")"
         # the work directory goes through the real _awg_dir_remove (#268)
         eval "$(awk '\''$0 ~ "^_awg_dir_remove\\(\\) \\{" {p=1} p {print} p && /^\}$/ {exit}'\'' "'"$f"'")"
+        if [ -n "${DIR_REMOVE_FAIL:-}" ]; then _awg_dir_remove() { echo "ERR remove refused"; return 1; }; fi
         rm() {
             local a
             for a in "$@"; do
@@ -223,5 +224,23 @@ _untouched() {
         [ "$(_archives)" = "0" ]
         run grep -c '^tar -czf' "$TMPD/calls"
         [ "$output" = "0" ]
+    done
+}
+
+@test "uninstall: the completion line comes only after the work directory is gone" {
+    local f done_line
+    for f in "$(RU_INSTALL)" "$(EN_INSTALL)"; do
+        case "$f" in *_en.sh) done_line="=== UNINSTALL COMPLETED ===" ;; *) done_line="=== ДЕИНСТАЛЛЯЦИЯ ЗАВЕРШЕНА ===" ;; esac
+        rm -f "$TMPD/awg_uninstall.log" "$TMPD"/awg_uninstall_backup_*
+        FROZEN=2026-01-01_00-00-01 _uninstall "$f" 1
+        [ "$status" -eq 0 ] || { echo "$f: rc $status: $output"; return 1; }
+        [ ! -e "$TMPD/awg" ] || { echo "$f: the work directory is still there"; return 1; }
+        [ "$(printf '%s\n' "$output" | tail -1 | grep -cF "$done_line")" = "1" ] || { echo "$f: last line: $output"; return 1; }
+        grep -qF "$done_line" "$TMPD/awg_uninstall.log" || { echo "$f: not in the log copy"; return 1; }
+        # a refused removal exits 1 and never claims completion
+        FROZEN=2026-01-01_00-00-02 DIR_REMOVE_FAIL=1 _uninstall "$f" 1
+        [ "$status" -eq 1 ] || { echo "$f: rc $status: $output"; return 1; }
+        [[ "$output" == *"ERR remove refused"* ]] || { echo "$f: out: $output"; return 1; }
+        [[ "$output" != *"$done_line"* ]] || { echo "$f: completion claimed: $output"; return 1; }
     done
 }
