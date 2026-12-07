@@ -12,6 +12,10 @@
 
 ## [Unreleased]
 
+## [6.8.0] - 2026-12-07
+
+**v6.8.0** - своя рабочая папка `--conf-dir` вместо `/root/awg` и блок «Осталось сделать вручную» в конце установки.
+
 ### Добавлено
 
 - **Своя рабочая папка: флаг установщика `--conf-dir` ([#268](https://github.com/bivlked/amneziawg-installer/issues/268), просьба @onyx-zup).** `--conf-dir=/opt/awg` ставит настройки, ключи, файлы клиентов, скрипты и логи в выбранную папку вместо `/root/awg`. Путь записывается в `/etc/amneziawg-installer.dir`, поэтому запуск после перезагрузки, `--uninstall`, `--repair-module`, `--ipopts-guard`, `manage` и `awg_common.sh` находят папку сами; явный `manage --conf-dir` по-прежнему главнее. Флаг только для новой установки: если в `/root/awg` уже есть установка, он отказывает. Папка проверяется до начала: абсолютный путь из латинских букв, цифр и знаков `. _ - /`, не верхнего уровня, не в системных и временных папках, без символических ссылок на пути, родительские папки и сама папка принадлежат root и закрыты для записи другим, сама папка новая или пустая, а раздел без `noexec`. Пока идёт одна установка, второй запуск установщика на том же сервере, в ту же папку или в другую, отказывает. Подробности - [ADVANCED](ADVANCED.md#conf-dir-adv).
@@ -2505,7 +2509,8 @@ Hardening-фиксы надёжности и безопасности по ре�
 - Диагностический отчет (`--diagnostic`).
 - Полная деинсталляция (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.7.0...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.8.0...HEAD
+[6.8.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.7.0...v6.8.0
 [6.7.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.6.0...v6.7.0
 [6.6.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.5.0...v6.6.0
 [6.5.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...v6.5.0

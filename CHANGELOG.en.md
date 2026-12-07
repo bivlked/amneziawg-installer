@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [6.8.0] - 2026-12-07
+
+**v6.8.0** - your own work directory with `--conf-dir` instead of `/root/awg`, and a "Left to do by hand" block at the end of the install.
+
 ### Added
 
 - **Your own work directory: the installer flag `--conf-dir` ([#268](https://github.com/bivlked/amneziawg-installer/issues/268), requested by @onyx-zup).** `--conf-dir=/opt/awg` puts the settings, keys, client files, scripts and logs into the chosen directory instead of `/root/awg`. The path is recorded in `/etc/amneziawg-installer.dir`, so the run after a reboot, `--uninstall`, `--repair-module`, `--ipopts-guard`, `manage` and `awg_common.sh` find the directory on their own; an explicit `manage --conf-dir` still wins. The flag is for new installs only: if `/root/awg` already holds an installation, it refuses. The directory is checked before the install starts: an absolute path of Latin letters, digits and `. _ - /`, not top-level, not in system or temporary directories, no symbolic links on the path, parent directories and the directory itself owned by root and closed to writes by others, the directory itself new or empty, and its file system without `noexec`. While one install runs, a second run of the installer on the same server, into the same directory or another one, refuses. Details in [ADVANCED](ADVANCED.en.md#conf-dir-adv).
@@ -2505,7 +2509,8 @@ Major security and reliability update after several consecutive code audits. The
 - Diagnostic report (`--diagnostic`).
 - Full uninstall (`--uninstall`).
 
-[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.7.0...HEAD
+[Unreleased]: https://github.com/bivlked/amneziawg-installer/compare/v6.8.0...HEAD
+[6.8.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.7.0...v6.8.0
 [6.7.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.6.0...v6.7.0
 [6.6.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.5.0...v6.6.0
 [6.5.0]: https://github.com/bivlked/amneziawg-installer/compare/v6.4.1...v6.5.0
