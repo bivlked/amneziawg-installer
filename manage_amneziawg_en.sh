@@ -4661,15 +4661,18 @@ _br_rule_first() {
 }
 
 # Sets _br_en, _br_act, _br_rule, _br_first, _br_force, _br_set (the set exists),
-# _br_left (the block is off but its rule or set is still there) (true/false), _br_n
+# _br_left (the block is off but its rule or set is still there) (true, false or
+# null when unchecked; _br_en and _br_act are only true/false), _br_n
 # (networks in the set), _br_why (why an enabled block is not in force) and
 # _br_unk (what could not be checked). The block is in force only when all hold
 # at once: the unit is enabled and running, the rule is there and first, the set
 # is not empty. "Could not check" is not "absent": iptables -C exits 1 when the
 # rule is not there and 2 when the set is missing, while other codes (4: no
 # rights or the xtables lock is held) and a failed iptables -S or ipset list
-# mean there is no answer. Such probes give null in JSON and in
-# _br_force/_br_left, and the reason names what was not checked.
+# mean there is no answer. Such probes give null in _br_rule, _br_first,
+# _br_set and through them in _br_force and _br_left; for JSON _br_nj (the
+# network count or null) and _br_uj (what was not checked, or null) are ready.
+# The reason names what was not checked.
 _br_state() {
     local _br_l _br_rc=0
     _br_en=false; _br_act=false; _br_rule=false; _br_first=false; _br_force=false; _br_set=false; _br_left=false; _br_n=0; _br_why=""; _br_unk=""; _br_nj=0; _br_uj=null
@@ -4858,13 +4861,20 @@ _block_ru_off() {
     fi
     # The temporary set is left over when the helper was stopped in the middle of a load.
     ipset destroy "${_BR_SET}_new" 2> /dev/null || true
+    # Check the result again: a removal that iptables or ipset did not answer
+    # does not see its own failure.
+    _br_state
+    if (( rc == 0 )) && [[ "$_br_rule" != false || "$_br_set" != false ]]; then
+        log_error "After the removal the rule or the set $_BR_SET is still there${_br_unk:+ or unchecked (could not check: $_br_unk)}. Run again: manage block-ru off"
+        rc=1
+    fi
     if (( rc != 0 )); then
         _JSON_ERR="block-ru removed incompletely"
         return 1
     fi
     log "Block removed: clients can reach Russian addresses again."
     [[ -s "$AWG_DIR/block-ru.extra" ]] && log "The list of own addresses is kept: $AWG_DIR/block-ru.extra"
-    _br_state; _br_json true
+    _br_json true
 }
 
 # The helper runs directly, not through a reload: so its output shows here.

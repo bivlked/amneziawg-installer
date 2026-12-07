@@ -29,7 +29,7 @@ make_list() {
 
 setup_block_env() {
     # each_manage runs both scripts in one test: no stub switch carries over.
-    unset STUB_IPT_C_RC STUB_IPT_S_RC STUB_IPT_NFT_RC0 STUB_IPSET_LIST_FAIL STUB_APT_TIMEOUT STUB_APT_TIMEOUT_ON_UPDATE STUB_APT_TIMEOUT_AFTER_UNPACK STUB_START_FAIL STUB_IPT_I_FAIL STUB_IPSET_RESTORE_FAIL STUB_IPSET_HAS STUB_APT_FAIL STUB_IPSET_REAL STUB_AWG_DOWN STUB_FLOCK_FAIL STUB_APT_NEEDS_UPDATE STUB_CURL_SNAP STUB_SED_FAIL
+    unset STUB_IPT_C_RC STUB_IPT_S_RC STUB_IPT_S_RC_CHAIN STUB_IPT_NFT_RC0 STUB_IPSET_LIST_FAIL STUB_APT_TIMEOUT STUB_APT_TIMEOUT_ON_UPDATE STUB_APT_TIMEOUT_AFTER_UNPACK STUB_START_FAIL STUB_IPT_I_FAIL STUB_IPSET_RESTORE_FAIL STUB_IPSET_HAS STUB_APT_FAIL STUB_IPSET_REAL STUB_AWG_DOWN STUB_FLOCK_FAIL STUB_APT_NEEDS_UPDATE STUB_CURL_SNAP STUB_SED_FAIL
     MGMT_DIR=$(mktemp -d)
     mkdir -p "$MGMT_DIR/bin" "$MGMT_DIR/awg/keys" "$MGMT_DIR/systemd" "$MGMT_DIR/cron" "$MGMT_DIR/web"
     export CALLS="$MGMT_DIR/calls"; : > "$CALLS"
@@ -96,6 +96,8 @@ case "$op" in
         sed -i "${n}d" "$F" ;;
     -S) # STUB_IPT_S_RC: iptables -S fails with that code (4 = the xtables lock)
         [[ -n "${STUB_IPT_S_RC:-}" ]] && exit "$STUB_IPT_S_RC"
+        # STUB_IPT_S_RC_CHAIN=<name>: only -S of that chain fails with code 4
+        [[ -n "${STUB_IPT_S_RC_CHAIN:-}" && "${1:-}" == "$STUB_IPT_S_RC_CHAIN" ]] && exit 4
         # another chain: its rules in $CALLS.chain.<name>, no file = no chain
         # (exit 1; with STUB_IPT_NFT_RC0, exit 0 and no output, as iptables-nft
         # 1.8.10 answers)
@@ -955,7 +957,8 @@ _nft_rc0_accept() {
 }
 
 # block-ru off on a server where the rule could not be checked must not say
-# "already off": it goes on and removes.
+# "already off" and must not say "removed" either: iptables and ipset did not
+# answer, so nothing is known to be gone. It fails and asks to run it again.
 _off_unverified() {
     manage "$1" block-ru on
     [ "$status" -eq 0 ] || return 1
@@ -963,9 +966,74 @@ _off_unverified() {
     [ ! -e "$MGMT_DIR/systemd/awg-block-ru.service" ] && [ ! -e "$MGMT_DIR/awg/awg-block-ru.sh" ] || { echo "$1: files left"; return 1; }
     STUB_IPT_C_RC=4 STUB_IPSET_LIST_FAIL=all manage "$1" block-ru off --yes
     [[ "$stderr$output" != *"и так выключен"* && "$stderr$output" != *"already off"* ]] || { echo "$1: claimed off: $stderr"; return 1; }
+    [ "$status" -ne 0 ] || { echo "$1: rc 0 for an unchecked removal: $stderr"; return 1; }
+    [[ "$stderr$output" != *"Запрет снят"* && "$stderr$output" != *"Block removed"* ]] || { echo "$1: claimed removed: $stderr"; return 1; }
+    [[ "$stderr" == *"manage block-ru off"* ]] || { echo "$1: no rerun hint: $stderr"; return 1; }
+    # it did try: the removal went through iptables -C of the rule
+    grep -q -- "-C $RULE" "$CALLS.ipt" || { echo "$1: no -C call"; return 1; }
+    # once iptables and ipset answer again, the same command removes it and says so
+    manage "$1" block-ru off --yes
+    [ "$status" -eq 0 ] || { echo "$1: second off: $stderr"; return 1; }
+    [[ "$stderr$output" == *"Запрет снят"* || "$stderr$output" == *"Block removed"* ]] || { echo "$1: $stderr"; return 1; }
+    run grep -cxF -- "$RULE" "$CALLS.fw"
+    [ "$output" = "0" ] || { echo "$1: rule left"; return 1; }
+    [ ! -e "$CALLS.sets/$SET" ] || { echo "$1: set left"; return 1; }
 }
-@test "block-ru off: an unverified rule is not reported as already off" {
+@test "block-ru off: an unverified rule is neither already off nor reported removed" {
     each_manage _off_unverified
+}
+
+# The unit is gone, and the one probe that could show a leftover did not answer
+# (iptables -C with no set; ipset list with no rule): leftover is unknown (null),
+# check counts a warning and nobody calls the ban off. With the set or the rule
+# known to be there, leftover is plainly true (_leftover_named).
+_left_unverified() {
+    local what
+    for what in c4 all; do
+        manage "$1" block-ru on
+        [ "$status" -eq 0 ] || return 1
+        rm -f "$MGMT_DIR/systemd/awg-block-ru.service" "$MGMT_DIR/cron/awg-block-ru" "$MGMT_DIR/awg/awg-block-ru.sh"
+        case "$what" in
+            c4)  rm -f "$CALLS.sets/$SET"; export STUB_IPT_C_RC=4 ;;
+            all) : > "$CALLS.fw"; export STUB_IPSET_LIST_FAIL=all ;;
+        esac
+        manage "$1" block-ru --json
+        [ "$(jq -c '[.enabled, .leftover, (.unverified | type)]' <<< "$output")" = '[false,null,"string"]' ] || { echo "$1 $what: '$output'"; return 1; }
+        manage "$1" check --json
+        [ "$(jq -c '[.block_ru.enabled, .block_ru.leftover, (.block_ru.unverified | type)]' <<< "$output")" = '[false,null,"string"]' ] || { echo "$1 $what check: '$output'"; return 1; }
+        manage "$1" block-ru
+        [[ "$output$stderr" != *"выключен (включить"* && "$output$stderr" != *"not blocked (to block"* ]] || { echo "$1 $what status: $output $stderr"; return 1; }
+        manage "$1" diagnose
+        [[ "$output$stderr" != *"block-ru выключен: российские адреса клиентам открыты"* && "$output$stderr" != *"block-ru is off: Russian addresses are open"* ]] \
+            || { echo "$1 $what: diagnose calls it off: $output"; return 1; }
+        if [[ "$1" == *_en.sh ]]; then [[ "$output$stderr" == *"could not check"* ]]; else [[ "$output$stderr" == *"проверить не удалось"* ]]; fi \
+            || { echo "$1 $what diagnose: $output $stderr"; return 1; }
+        unset STUB_IPT_C_RC STUB_IPSET_LIST_FAIL
+        setup_block_env
+    done
+}
+@test "block-ru: a leftover rule that cannot be checked is null in status, check and diagnose, not off" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _left_unverified
+}
+
+# FORWARD answers, but -S of the chain above our rule fails (the xtables lock):
+# rule_first is unknown, not "not first".
+_chain_s_fails() {
+    manage "$1" block-ru on
+    [ "$status" -eq 0 ] || return 1
+    printf 'FORWARD -j DOCKER-USER\n%s\n' "$RULE" > "$CALLS.fw"
+    printf '%s\n' '-j RETURN' > "$CALLS.chain.DOCKER-USER"
+    # control: the chain answers and is harmless, so the rule counts as first
+    manage "$1" block-ru --json
+    [ "$(jq -c '[.rule_first, .in_force]' <<< "$output")" = '[true,true]' ] || { echo "$1 control: '$output'"; return 1; }
+    STUB_IPT_S_RC_CHAIN=DOCKER-USER manage "$1" block-ru --json
+    [ "$(jq -c '[.rule, .rule_first, .in_force, (.unverified | type)]' <<< "$output")" = '[true,null,null,"string"]' ] || { echo "$1: '$output'"; return 1; }
+    [[ "$stderr" != *"не первым"* && "$stderr" != *"not first in FORWARD"* ]] || { echo "$1: called not first: $stderr"; return 1; }
+}
+@test "block-ru status: a chain above the rule that cannot be read leaves rule_first unknown" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _chain_s_fails
 }
 
 # Docker on the server (v6.3.13): dockerd starts after awg-block-ru and puts its

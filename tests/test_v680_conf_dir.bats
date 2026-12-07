@@ -24,6 +24,7 @@ setup() {
     # findmnt: mount options from $T/mnt_opts, the mount table from $T/mnt_table
     cat > "$T/bin/findmnt" << STUB
 #!/bin/bash
+[[ -e "$T/findmnt_fail" ]] && { echo "findmnt: cannot read the mount table" >&2; exit 1; }
 case " \$* " in
     *" -T "*) [[ -f "$T/mnt_opts" ]] && cat "$T/mnt_opts" || echo "rw,relatime" ;;
     *) [[ -f "$T/mnt_table" ]] && cat "$T/mnt_table" ;;
@@ -250,6 +251,55 @@ _ptr() { printf '%s' "$1" > "$T/ptr"; chmod 644 "$T/ptr"; }
     done
 }
 
+@test "new dir: findmnt that fails refuses the directory instead of skipping the noexec check" {
+    mkdir -p "$T/fs/opt"
+    : > "$T/findmnt_fail"
+    for s in $(each_installer); do
+        _run_inst "$s" 'r=$(_awg_dir_check_new /opt/awg); echo "RC=$? $r"'
+        [[ "$output" == "RC=1 "*"/opt/awg"*noexec* ]]
+    done
+    rm -f "$T/findmnt_fail"
+    for s in $(each_installer); do
+        _run_inst "$s" 'r=$(_awg_dir_check_new /opt/awg); echo "RC=$? $r"'
+        [ "$output" = "RC=0 " ]
+    done
+}
+
+@test "new dir: the target itself writable by the group or others is refused" {
+    # an empty root directory made with mkdir -m 777: until step 6 closes it,
+    # another user could plant links in it
+    for m in 777 775 757; do
+        rm -rf "$T/fs/opt/awg"; mkdir -p "$T/fs/opt/awg"; chmod "$m" "$T/fs/opt/awg"
+        for s in $(each_installer); do
+            _run_inst "$s" 'r=$(_awg_dir_check_new /opt/awg); echo "RC=$? $r"'
+            [[ "$output" == "RC=1 "*"/opt/awg "* ]] || { echo "$m $s: $output"; return 1; }
+        done
+    done
+    chmod 755 "$T/fs/opt/awg"
+    for s in $(each_installer); do
+        _run_inst "$s" 'r=$(_awg_dir_check_new /opt/awg); echo "RC=$? $r"'
+        [ "$output" = "RC=0 " ]
+    done
+}
+
+@test "new dir: a parent owned by another user is refused (checked without root)" {
+    [ "$EUID" -ne 0 ] || skip "runs as root: every system directory is ours"
+    [ "$(stat -c %u /usr)" = 0 ] || skip "/usr is not owned by root here"
+    for s in $(each_installer); do
+        _run_inst "$s" '_AWG_FS_ROOT=""; r=$(_awg_dir_check_new /usr/awg-test-nonexistent); echo "RC=$? $r"'
+        [[ "$output" == "RC=1 "*"/usr "* ]] || { echo "$s: $output"; return 1; }
+    done
+}
+
+@test "pointer: a pointer file not owned by this user is refused (checked without root)" {
+    [ "$EUID" -ne 0 ] || skip "runs as root"
+    [ -f /etc/hostname ] && [ "$(stat -c %u /etc/hostname)" = 0 ] || skip "no root-owned /etc/hostname"
+    for s in $(each_installer); do
+        _run_inst "$s" 'AWG_DIR_POINTER=/etc/hostname; p=$(_awg_dir_read_pointer); echo "RC=$? [$p]"'
+        [ "$output" = "RC=1 [owner is not uid $EUID]" ] || { echo "$s: $output"; return 1; }
+    done
+}
+
 # ---------------------------------------------------------------- resolve
 
 @test "resolve: no flag and no pointer - /root/awg, not custom" {
@@ -412,6 +462,31 @@ _ptr() { printf '%s' "$1" > "$T/ptr"; chmod 644 "$T/ptr"; }
     done
 }
 
+@test "claim: an install into /root/awg also takes the global lock" {
+    command -v flock >/dev/null || skip "no flock"
+    mkdir -p "$T/fs/root/awg"
+    for s in $(each_installer); do
+        flock "$T/global.lock" sleep 3 &
+        local holder=$!
+        sleep 0.3
+        _run_inst "$s" "AWG_DIR='$T/fs/root/awg'; _AWG_DIR_CUSTOM=0; _awg_dir_claim; echo RC=\$?"
+        wait "$holder"
+        [ "$status" -eq 1 ]
+        [[ "$stderr" == *"DIE: "*"$T/global.lock"* ]]
+    done
+}
+
+@test "claim: an install into /root/awg stops when a pointer appeared meanwhile" {
+    mkdir -p "$T/fs/root/awg" "$T/fs/opt/awg"
+    for s in $(each_installer); do
+        _ptr "$T/fs/opt/awg"
+        _run_inst "$s" "AWG_DIR='$T/fs/root/awg'; _AWG_DIR_CUSTOM=0; _awg_dir_claim; echo RC=\$?"
+        [ "$status" -eq 1 ]
+        [[ "$stderr" == *"DIE: "*"$T/fs/opt/awg"* ]]
+        [ "$(cat "$T/ptr")" = "$T/fs/opt/awg" ]
+    done
+}
+
 # ---------------------------------------------------------------- remove
 
 @test "remove: the directory goes, then the pointer" {
@@ -435,6 +510,37 @@ _ptr() { printf '%s' "$1" > "$T/ptr"; chmod 644 "$T/ptr"; }
         [[ "$stderr" == *"$T/fs/opt/awg/data"* ]]
         rm -f "$T/mnt_table"
     done
+}
+
+@test "remove: a mount list that cannot be read stops the removal, nothing is deleted" {
+    for s in $(each_installer); do
+        mkdir -p "$T/fs/opt/awg/data"; : > "$T/fs/opt/awg/data/precious"; _ptr "$T/fs/opt/awg"
+        : > "$T/findmnt_fail"
+        _run_inst "$s" "AWG_DIR='$T/fs/opt/awg'; _AWG_DIR_CUSTOM=1; _awg_dir_remove; echo RC=\$?"
+        rm -f "$T/findmnt_fail"
+        [ "$output" = "RC=1" ]
+        [ -f "$T/fs/opt/awg/data/precious" ]
+        [ "$(cat "$T/ptr")" = "$T/fs/opt/awg" ]
+        [[ "$stderr" == *findmnt* ]]
+    done
+}
+
+@test "remove: a work directory that is itself a mount point is emptied, kept, and the pointer goes" {
+    cat > "$T/bin/mountpoint" << STUB
+#!/bin/bash
+[[ "\${@: -1}" == "$T/fs/opt/awg" ]]
+STUB
+    chmod +x "$T/bin/mountpoint"
+    for s in $(each_installer); do
+        mkdir -p "$T/fs/opt/awg/keys"; : > "$T/fs/opt/awg/keys/a.key"; : > "$T/fs/opt/awg/.install.lock"
+        _ptr "$T/fs/opt/awg"
+        _run_inst "$s" "AWG_DIR='$T/fs/opt/awg'; _AWG_DIR_CUSTOM=1; _awg_dir_remove; echo RC=\$?"
+        [ "$output" = "RC=0" ]
+        [ -d "$T/fs/opt/awg" ]
+        [ -z "$(ls -A "$T/fs/opt/awg")" ]
+        [ ! -e "$T/ptr" ]
+    done
+    rm -f "$T/bin/mountpoint"
 }
 
 @test "remove: a mount next to the directory with the same prefix is not inside it" {
@@ -477,14 +583,24 @@ _ptr() { printf '%s' "$1" > "$T/ptr"; chmod 644 "$T/ptr"; }
         n_guard=$(grep -n '^if \[\[ "\$IPOPTS_GUARD" -eq 1 \]\]; then$' "$s" | head -1 | cut -d: -f1)
         n_call=$(grep -n '_awg_dir_resolve || exit 1' "$s" | head -1 | cut -d: -f1)
         n_help=$(grep -n '^if \[\[ "\$HELP" -eq 1 \]\]; then show_help; fi$' "$s" | cut -d: -f1)
-        [ -n "$n_guard" ] && [ -n "$n_call" ] && [ -n "$n_help" ]
+        [ -n "$n_guard" ]
+        [ -n "$n_call" ]
+        [ -n "$n_help" ]
         (( n_guard < n_call && n_call < n_help ))
         # initialize_setup claims the directory, step_uninstall removes it through _awg_dir_remove
         awk '/^initialize_setup\(\) \{/,/^\}/' "$s" | grep -q '^[[:space:]]*_awg_dir_claim$'
+        # the directory is closed right after mkdir, before the claim writes into it
+        body=$(awk '/^initialize_setup\(\) \{/,/^\}/' "$s")
+        n_mode=$(grep -n '^    chmod 700 "\$AWG_DIR" || die ' <<< "$body" | head -1 | cut -d: -f1)
+        n_claim=$(grep -n '^[[:space:]]*_awg_dir_claim$' <<< "$body" | head -1 | cut -d: -f1)
+        # separate lines: under set -e a failed [ ] inside an && chain does not fail the test
+        [ -n "$n_mode" ]
+        [ -n "$n_claim" ]
+        (( n_mode < n_claim ))
         awk '/^step_uninstall\(\) \{/,/^\}/' "$s" | grep -q '_awg_dir_remove'
         # the work directory is removed only inside _awg_dir_remove
-        all=$(grep -c 'rm -rf "\$AWG_DIR"' "$s")
-        inside=$(awk '/^_awg_dir_remove\(\) \{/,/^\}/' "$s" | grep -c 'rm -rf "\$AWG_DIR"')
+        all=$(grep -cE 'rm -rf (--one-file-system )?"\$AWG_DIR"' "$s")
+        inside=$(awk '/^_awg_dir_remove\(\) \{/,/^\}/' "$s" | grep -c 'rm -rf --one-file-system "\$AWG_DIR"')
         [ "$inside" -ge 1 ]
         [ "$all" = "$inside" ]
     done

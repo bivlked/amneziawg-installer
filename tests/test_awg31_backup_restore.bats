@@ -1310,3 +1310,30 @@ _c_restore_cron_names_this_dir() {
     [ "$output" = "0" ]
 }
 @test "restore writes the expiry cron for this server's work directory, not the one in the backup" { _both _c_restore_cron_names_this_dir; }
+
+# A cron that cannot be written rolls the restore back: clients with a term in
+# the backup would otherwise never be removed.
+_c_restore_cron_fail_rolls_back() {
+    local s="$1" b before
+    export EXPIRY_CRON="$TEST_DIR/cron.d/awg-expiry"
+    mkdir -p "$TEST_DIR/cron.d"
+    _make_20
+    _m "$s" add c1 --expires=7d; _ok
+    b=$(_backup "$s")
+    [ -n "$b" ]
+    _retar "$b" "$b" "printf '%s\n' 'AWG_DIR=\"/srv/elsewhere\"' > awg-expiry"
+    _m "$s" add c2; _ok
+    rm -f "$EXPIRY_CRON"
+    before=$(_state)
+    chmod 555 "$TEST_DIR/cron.d"
+    _m "$s" restore "$b"
+    chmod 755 "$TEST_DIR/cron.d"
+    _fail
+    if _ru "$s"; then [[ "$stderr" == *"cron срока действия клиентов - запуск отката"* ]]; else [[ "$stderr" == *"expiry cron - rolling back"* ]]; fi
+    [ "$(_state)" = "$before" ]
+    [ ! -e "$EXPIRY_CRON" ]
+}
+@test "restore rolls back when the expiry cron cannot be written" {
+    [ "$(id -u)" -ne 0 ] || skip "root writes into a read-only directory"
+    _both _c_restore_cron_fail_rolls_back
+}

@@ -475,7 +475,7 @@ _awg_dir_check_new() {
             printf 'владелец %s не root' "$q"
             return 1
         fi
-        if [[ "$q" != "$p" ]] && { [[ ! "$mode" =~ ^[0-7]+$ ]] || (( 8#$mode & 8#022 )); }; then
+        if [[ ! "$mode" =~ ^[0-7]+$ ]] || (( 8#$mode & 8#022 )); then
             printf 'в %s могут писать группа или другие пользователи, и папку с ключами внутри можно подменить' "$q"
             return 1
         fi
@@ -485,7 +485,10 @@ _awg_dir_check_new() {
         printf 'в %s уже лежат чужие файлы, нужна пустая или новая папка' "$p"
         return 1
     fi
-    opts=$(findmnt -n -o OPTIONS -T "${last:-${_AWG_FS_ROOT}/}" 2>/dev/null) || opts=""
+    if ! opts=$(findmnt -n -o OPTIONS -T "${last:-${_AWG_FS_ROOT}/}" 2>/dev/null); then
+        printf 'не удалось узнать параметры раздела %s (findmnt), noexec не проверен' "$p"
+        return 1
+    fi
     if [[ ",$opts," == *,noexec,* ]]; then
         printf '%s на разделе с noexec, а systemd запускает оттуда помощник block-ru' "$p"
         return 1
@@ -548,16 +551,20 @@ _awg_dir_paths() {
     MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
 }
 
-# Закрепляет нестандартную папку за установкой: метка в папке, затем под
-# общей блокировкой (две установки с разными папками не идут одновременно)
-# повторная проверка указателя и /root/awg и запись указателя.
+# Общая блокировка на весь запуск, для любой папки: две установки на одном
+# сервере (в /root/awg и в нестандартную папку) не идут одновременно. Под ней
+# повторная проверка указателя; для нестандартной папки ещё метка в папке,
+# проверка /root/awg и запись указателя.
 _awg_dir_claim() {
-    [[ "${_AWG_DIR_CUSTOM:-0}" -eq 1 ]] || return 0
     local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" ptr="" tmp=""
-    : >> "$AWG_DIR/.awg-installer" || die "Не удалось записать метку $AWG_DIR/.awg-installer"
     exec 8>"$AWG_GLOBAL_LOCK" || die "Не могу открыть $AWG_GLOBAL_LOCK"
     flock -n 8 || die "Другой экземпляр установщика уже работает (блокировка $AWG_GLOBAL_LOCK). Дождитесь его завершения."
     ptr=$(_awg_dir_read_pointer) || die "Файл $f испорчен ($ptr)."
+    if [[ "${_AWG_DIR_CUSTOM:-0}" -ne 1 ]]; then
+        [[ -z "$ptr" ]] || die "Установка на этом сервере уже в $ptr (записано в $f), вторая в $AWG_DIR не ставится."
+        return 0
+    fi
+    : >> "$AWG_DIR/.awg-installer" || die "Не удалось записать метку $AWG_DIR/.awg-installer"
     if [[ -n "$ptr" ]]; then
         [[ "$ptr" == "$AWG_DIR" ]] || die "Установка на этом сервере уже в $ptr (записано в $f), вторая в $AWG_DIR не ставится."
         return 0
@@ -573,23 +580,27 @@ _awg_dir_claim() {
     log "Рабочая папка $AWG_DIR записана в $f."
 }
 
-# Удаление рабочей папки при --uninstall. Точку монтирования внутри не трогаем
-# (rm -rf стёр бы смонтированное); указатель снимаем, только когда папки нет.
+# Удаление рабочей папки при --uninstall. Если внутри что-то смонтировано или
+# список монтирований не получен, не удаляем ничего (rm -rf стёр бы
+# смонтированное). Если сама папка - точка монтирования, очищаем её
+# содержимое. Указатель снимаем, только когда папки нет или она пуста.
 # После удаления log не зовём: log_msg создал бы папку лога заново.
 _awg_dir_remove() {
-    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" inner="" gone=0
-    if command -v findmnt > /dev/null 2>&1; then
-        inner=$(findmnt -rn -o TARGET 2>/dev/null | awk -v d="$AWG_DIR/" 'index($0, d) == 1')
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" inner="" gone=0 mt=""
+    if ! mt=$(findmnt -rn -o TARGET 2>/dev/null); then
+        log_error "Не удалось получить список точек монтирования (findmnt). Папку $AWG_DIR не удаляю: внутри может быть смонтированное. Проверьте findmnt и повторите: sudo bash $0 --uninstall"
+        return 1
     fi
+    inner=$(awk -v d="$AWG_DIR/" 'index($0, d) == 1' <<< "$mt")
     if [[ -n "$inner" ]]; then
         log_error "Внутри $AWG_DIR смонтировано: ${inner//$'\n'/, }. Папку не удаляю, чтобы не стереть смонтированное. Отмонтируйте и повторите: sudo bash $0 --uninstall"
         return 1
     fi
     if mountpoint -q "$AWG_DIR" 2>/dev/null; then
-        find "$AWG_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null
+        find "$AWG_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf --one-file-system {} + 2>/dev/null
         [[ -z "$(ls -A "$AWG_DIR" 2>/dev/null)" ]] && gone=1
     else
-        rm -rf "$AWG_DIR" 2>/dev/null
+        rm -rf --one-file-system "$AWG_DIR" 2>/dev/null
         [[ -e "$AWG_DIR" || -L "$AWG_DIR" ]] || gone=1
     fi
     if (( ! gone )); then
@@ -6450,6 +6461,9 @@ initialize_setup() {
 
     mkdir -p "$AWG_DIR" || die "Ошибка создания $AWG_DIR"
     chown root:root "$AWG_DIR"
+    # Закрыть папку сразу, до записи туда чего-либо: шаг 6 ставит 700 позже,
+    # а до него идут перезагрузки.
+    chmod 700 "$AWG_DIR" || die "Не удалось закрыть $AWG_DIR (chmod 700)"
     _awg_dir_claim
 
     # Process-wide lock: предотвращает запуск двух экземпляров install_amneziawg.sh

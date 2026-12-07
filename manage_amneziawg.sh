@@ -338,7 +338,7 @@ fi
 if [[ "$CLI_CONF_DIR_SET" -eq 0 ]]; then
     if ! _awg_ptr=$(_awg_dir_read_pointer); then
         if [[ "$COMMAND" != "help" ]]; then
-            _JSON_ERR="broken work directory pointer"
+            _JSON_ERR="указатель рабочей папки испорчен"
             printf '%s\n' "Файл ${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}, где записана рабочая папка установки, испорчен (${_awg_ptr}). Исправьте его или укажите папку явно: --conf-dir=ПАПКА." >&2
             exit 1
         fi
@@ -4598,14 +4598,17 @@ _br_rule_first() {
 }
 
 # Заполняет _br_en, _br_act, _br_rule, _br_first, _br_force, _br_set (набор есть),
-# _br_left (запрет выключен, но правило или набор остались) (true/false), _br_n
+# _br_left (запрет выключен, но правило или набор остались) (true, false или
+# null, когда не проверено; _br_en и _br_act только true/false), _br_n
 # (число сетей в наборе), _br_why (почему включённый запрет не действует) и
 # _br_unk (что проверить не удалось). Действует запрет, только если всё сразу:
 # юнит включён и запущен, правило есть и стоит первым, набор не пуст.
 # «Не удалось проверить» не равно «нет»: iptables -C отвечает 1, когда правила
 # нет, и 2, когда нет набора, а прочие коды (4 - нет прав или занят xtables-lock)
 # и отказ iptables -S или ipset list значат, что ответа нет. Такие проверки дают
-# null и в JSON, и в _br_force/_br_left, а причина называет, что не проверено.
+# null в _br_rule, _br_first, _br_set, а за ними в _br_force и _br_left; для JSON
+# готовы _br_nj (число сетей или null) и _br_uj (что не проверено, или null).
+# Причина называет, что не проверено.
 _br_state() {
     local _br_l _br_rc=0
     _br_en=false; _br_act=false; _br_rule=false; _br_first=false; _br_force=false; _br_set=false; _br_left=false; _br_n=0; _br_why=""; _br_unk=""; _br_nj=0; _br_uj=null
@@ -4793,13 +4796,20 @@ _block_ru_off() {
     fi
     # Временный набор остаётся, если помощника прервали посреди загрузки.
     ipset destroy "${_BR_SET}_new" 2> /dev/null || true
+    # Итог проверяем заново: снятие, которому iptables или ipset не ответили,
+    # само ошибки не видит.
+    _br_state
+    if (( rc == 0 )) && [[ "$_br_rule" != false || "$_br_set" != false ]]; then
+        log_error "После снятия правило или набор $_BR_SET на месте${_br_unk:+ или не проверены (не удалось проверить: $_br_unk)}. Повторите: manage block-ru off"
+        rc=1
+    fi
     if (( rc != 0 )); then
         _JSON_ERR="block-ru removed incompletely"
         return 1
     fi
     log "Запрет снят: клиентам снова открыты российские адреса."
     [[ -s "$AWG_DIR/block-ru.extra" ]] && log "Список своих адресов оставлен: $AWG_DIR/block-ru.extra"
-    _br_state; _br_json true
+    _br_json true
 }
 
 # Помощник запускается напрямую, а не через reload: так его вывод виден здесь.

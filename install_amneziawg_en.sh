@@ -488,7 +488,7 @@ _awg_dir_check_new() {
             printf '%s is not owned by root' "$q"
             return 1
         fi
-        if [[ "$q" != "$p" ]] && { [[ ! "$mode" =~ ^[0-7]+$ ]] || (( 8#$mode & 8#022 )); }; then
+        if [[ ! "$mode" =~ ^[0-7]+$ ]] || (( 8#$mode & 8#022 )); then
             printf '%s is writable by the group or other users, so the directory with the keys inside could be swapped' "$q"
             return 1
         fi
@@ -498,7 +498,10 @@ _awg_dir_check_new() {
         printf '%s already holds other files, an empty or new directory is required' "$p"
         return 1
     fi
-    opts=$(findmnt -n -o OPTIONS -T "${last:-${_AWG_FS_ROOT}/}" 2>/dev/null) || opts=""
+    if ! opts=$(findmnt -n -o OPTIONS -T "${last:-${_AWG_FS_ROOT}/}" 2>/dev/null); then
+        printf 'could not read the mount options of %s (findmnt), noexec is not checked' "$p"
+        return 1
+    fi
     if [[ ",$opts," == *,noexec,* ]]; then
         printf '%s is on a noexec mount, and systemd runs the block-ru helper from it' "$p"
         return 1
@@ -561,16 +564,20 @@ _awg_dir_paths() {
     MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
 }
 
-# Ties a non-default directory to the installation: a marker in it, then under
-# a global lock (two installs with different directories do not run at once)
-# the pointer and /root/awg are checked again and the pointer is written.
+# A global lock for the whole run, for any directory: two installs on one
+# server (into /root/awg and into a custom directory) do not run at once. Under
+# it the pointer is checked again; for a custom directory also a marker in it,
+# a check of /root/awg and the pointer write.
 _awg_dir_claim() {
-    [[ "${_AWG_DIR_CUSTOM:-0}" -eq 1 ]] || return 0
     local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" ptr="" tmp=""
-    : >> "$AWG_DIR/.awg-installer" || die "Could not write the marker $AWG_DIR/.awg-installer"
     exec 8>"$AWG_GLOBAL_LOCK" || die "Cannot open $AWG_GLOBAL_LOCK"
     flock -n 8 || die "Another instance of the installer is running (lock $AWG_GLOBAL_LOCK). Wait for it to finish."
     ptr=$(_awg_dir_read_pointer) || die "$f is broken ($ptr)."
+    if [[ "${_AWG_DIR_CUSTOM:-0}" -ne 1 ]]; then
+        [[ -z "$ptr" ]] || die "The installation on this server is already in $ptr (recorded in $f), a second one in $AWG_DIR is not installed."
+        return 0
+    fi
+    : >> "$AWG_DIR/.awg-installer" || die "Could not write the marker $AWG_DIR/.awg-installer"
     if [[ -n "$ptr" ]]; then
         [[ "$ptr" == "$AWG_DIR" ]] || die "The installation on this server is already in $ptr (recorded in $f), a second one in $AWG_DIR is not installed."
         return 0
@@ -586,23 +593,27 @@ _awg_dir_claim() {
     log "Work directory $AWG_DIR recorded in $f."
 }
 
-# Removes the work directory on --uninstall. A mount point inside stops it
-# (rm -rf would wipe what is mounted); the pointer goes only once the directory
-# is gone. No log after the removal: log_msg would create the log directory again.
+# Removes the work directory on --uninstall. Something mounted inside, or a
+# mount list that could not be read, stops it (rm -rf would wipe what is
+# mounted). If the directory itself is a mount point, its contents are cleared.
+# The pointer goes only once the directory is gone or empty. No log after the
+# removal: log_msg would create the log directory again.
 _awg_dir_remove() {
-    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" inner="" gone=0
-    if command -v findmnt > /dev/null 2>&1; then
-        inner=$(findmnt -rn -o TARGET 2>/dev/null | awk -v d="$AWG_DIR/" 'index($0, d) == 1')
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" inner="" gone=0 mt=""
+    if ! mt=$(findmnt -rn -o TARGET 2>/dev/null); then
+        log_error "Could not read the list of mount points (findmnt). $AWG_DIR is not removed: something may be mounted inside. Check findmnt and run again: sudo bash $0 --uninstall"
+        return 1
     fi
+    inner=$(awk -v d="$AWG_DIR/" 'index($0, d) == 1' <<< "$mt")
     if [[ -n "$inner" ]]; then
         log_error "Mounted inside $AWG_DIR: ${inner//$'\n'/, }. The directory is not removed, so as not to wipe what is mounted. Unmount it and run again: sudo bash $0 --uninstall"
         return 1
     fi
     if mountpoint -q "$AWG_DIR" 2>/dev/null; then
-        find "$AWG_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null
+        find "$AWG_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf --one-file-system {} + 2>/dev/null
         [[ -z "$(ls -A "$AWG_DIR" 2>/dev/null)" ]] && gone=1
     else
-        rm -rf "$AWG_DIR" 2>/dev/null
+        rm -rf --one-file-system "$AWG_DIR" 2>/dev/null
         [[ -e "$AWG_DIR" || -L "$AWG_DIR" ]] || gone=1
     fi
     if (( ! gone )); then
@@ -6572,6 +6583,9 @@ initialize_setup() {
 
     mkdir -p "$AWG_DIR" || die "Error creating $AWG_DIR"
     chown root:root "$AWG_DIR"
+    # Close the directory at once, before anything is written there: step 6
+    # sets 700 later, and reboots come before it.
+    chmod 700 "$AWG_DIR" || die "Could not close $AWG_DIR (chmod 700)"
     _awg_dir_claim
 
     # Process-wide lock: prevents two install_amneziawg.sh instances from
