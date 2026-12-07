@@ -4721,7 +4721,7 @@ awg_jc_go_overflow() {
 # awg_jc_go_warn <Jc> <number of I> : a warning with the fix. Not a refusal.
 awg_jc_go_warn() {
     log_warn "Jc=$1 with $2 of I1-I5: clients on amneziawg-go will crash on the first handshake - the junk packets, the I packets and the handshake packet go out in one batch, and it holds 128 packets (amneziawg-go#111). The server on the kernel module works, the clients crash."
-    log_warn "To fix without touching the other parameters: set Jc to 122 or less in the server awg0.conf, apply it (sudo systemctl restart awg-quick@awg0) and reissue the profiles (sudo bash $(_awg_home_dir)/manage_amneziawg.sh regen)."
+    _AWG_TODO=1 log_warn "To fix without touching the other parameters: set Jc to 122 or less in the server awg0.conf, apply it (sudo systemctl restart awg-quick@awg0) and reissue the profiles (sudo bash $(_awg_home_dir)/manage_amneziawg.sh regen)."
     # Once per run across all paths: step 6 calls both the validator and the render.
     _AWG_JC_GO_WARNED=1
 }
@@ -6208,7 +6208,7 @@ generate_client() {
         endpoint=$(get_server_public_ip)
     fi
     if [[ -z "$endpoint" ]]; then
-        endpoint=$(_try_local_ip) && log_warn "Using local server IP as Endpoint ('$endpoint') — curl to external services did not go through. If the server is behind NAT, hand-edit the Endpoint in the client .conf files."
+        endpoint=$(_try_local_ip) && _AWG_TODO=1 log_warn "Using local server IP as Endpoint ('$endpoint') - curl to external services did not go through. If the server is behind NAT, hand-edit the Endpoint in the client .conf files."
     fi
     if [[ -z "$endpoint" ]]; then
         log_error "Failed to detect the server public IP. Set AWG_ENDPOINT in awgsetup_cfg.init (or reinstall with --endpoint=IP)."

@@ -740,10 +740,35 @@ log_msg() {
 }
 
 log()       { log_msg "INFO" "$1"; }
-log_warn()  { log_msg "WARN" "$1"; }
+log_warn()  { log_msg "WARN" "$1"; if [[ "${_AWG_TODO:-0}" == 1 ]]; then _awg_todo_add "$1"; fi; }
 log_error() { log_msg "ERROR" "$1"; }
 log_debug() { if [[ "$VERBOSE" -eq 1 ]]; then log_msg "DEBUG" "$1"; fi; }
 die()       { log_error "CRITICAL ERROR: $1"; log_error "Installation aborted. Log: $LOG_FILE"; exit 1; }
+# An action left for the user (D#224): such a warning is called as
+# `_AWG_TODO=1 log_warn "..."` and, besides the output, goes into the "Left to
+# do by hand" block at the end of the install. The list lives in a file because
+# the install runs in three processes across two reboots. Only the main install
+# path (initialize_setup) sets the file; --uninstall, --repair-module and
+# --ipopts-guard leave it alone, and manage simply does not read the mark.
+# For a reissue the mark is `_AWG_TODO=${_AWG_HAS_CLIENTS:-0}`: it is needed only
+# when clients are already out, and when a new install resumes after a reboot
+# the settings file exists but there are no clients yet.
+_awg_todo_add() {
+    [[ -n "${AWG_TODO_FILE:-}" ]] || return 0
+    printf '%s\n' "$1" >> "$AWG_TODO_FILE" 2>/dev/null || true
+}
+# Prints the collected list as one block, without repeats (step 0 runs in every
+# install process and repeats its warnings).
+_awg_todo_report() {
+    [[ -n "${AWG_TODO_FILE:-}" && -s "$AWG_TODO_FILE" ]] || return 0
+    local n=0 line
+    log_warn "LEFT TO DO BY HAND (details in the warnings above and in $LOG_FILE):"
+    while IFS= read -r line; do
+        n=$((n + 1))
+        log_warn "  $n. $line"
+    done < <(awk 'NF && !seen[$0]++' "$AWG_TODO_FILE")
+    log " "
+}
 
 # CVE-2026-109518 (apt, 4 nov 2026): an attacker on the HTTP path between apt
 # and the mirror can get an unsigned package installed as root, but only when
@@ -4690,7 +4715,7 @@ configure_client_ipv6_direct() {
     esac
     log_warn "CLIENT_IPV6_DIRECT=1: the IPv6 of client devices will go around the VPN, directly through the provider. Sites opened over IPv6 will see the device's real address, and a resource blocked by the provider and reachable over IPv6 stays blocked."
     if [[ "${config_exists:-0}" -eq 1 ]]; then
-        log_warn "Clients already issued lose the IPv6 route with a plain regen: sudo bash $MANAGE_SCRIPT_PATH regen, then import the profiles again."
+        _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "Clients already issued lose the IPv6 route with a plain regen: sudo bash $MANAGE_SCRIPT_PATH regen, then import the profiles again."
     fi
 }
 
@@ -5296,13 +5321,13 @@ remove_image_reject_above_ufw() {
             done <<< "$rules"
             [[ "$reject_pos" -gt 0 && "$reject_pos" -lt "$ufw_pos" ]] || break
             if ! grep -qE "^-A $chain -j REJECT --reject-with icmp-host-prohibited[[:space:]]*\$" "$saved" 2>/dev/null; then
-                log_warn "A REJECT above UFW in $chain blocks VPN traffic. It is not in $saved, so it may be your own rule and the installer leaves it alone. If you did not put it there, remove it: iptables -D $chain -j REJECT --reject-with icmp-host-prohibited"
+                _AWG_TODO=1 log_warn "A REJECT above UFW in $chain blocks VPN traffic. It is not in $saved, so it may be your own rule and the installer leaves it alone. If you did not put it there, remove it: iptables -D $chain -j REJECT --reject-with icmp-host-prohibited"
                 break
             fi
             if iptables -w 5 -D "$chain" -j REJECT --reject-with icmp-host-prohibited 2>/dev/null; then
                 log "Removed the image's rule above UFW: -A $chain -j REJECT --reject-with icmp-host-prohibited (Oracle Cloud images ship it; it would block VPN traffic until the next reboot)."
             else
-                log_warn "Could not remove the image's rule above UFW in $chain. VPN traffic may be blocked until a reboot. Remove it by hand: iptables -D $chain -j REJECT --reject-with icmp-host-prohibited"
+                _AWG_TODO=1 log_warn "Could not remove the image's rule above UFW in $chain. VPN traffic may be blocked until a reboot. Remove it by hand: iptables -D $chain -j REJECT --reject-with icmp-host-prohibited"
                 break
             fi
         done
@@ -5382,7 +5407,7 @@ setup_improved_firewall() {
         fi
         if ! [[ "$confirm_ufw" =~ ^[[:space:]]*[Yy]([Ee][Ss])?[[:space:]]*$ ]]; then
             log_warn "UFW configured but not activated by your choice."
-            log_warn "The server is running WITHOUT a firewall. Enable later: sudo ufw enable"
+            _AWG_TODO=1 log_warn "The server is running WITHOUT a firewall. Enable later: sudo ufw enable"
             return 0
         fi
         if ! ufw --force enable; then die "UFW enable error."; fi
@@ -5474,7 +5499,7 @@ setup_fail2ban() {
     # enable UFW at step 4, bans land in an inactive ruleset and effectively
     # do nothing (while fail2ban itself looks "green").
     if ufw status 2>/dev/null | grep -q inactive; then
-        log_warn "UFW is not active: fail2ban bans (banaction=ufw) have no effect while UFW is off. Enable with: sudo ufw enable"
+        _AWG_TODO=1 log_warn "UFW is not active: fail2ban bans (banaction=ufw) have no effect while UFW is off. Enable with: sudo ufw enable"
     fi
 
     # Debian: journald instead of rsyslog, needs python3-systemd
@@ -6568,6 +6593,14 @@ initialize_setup() {
     log "### STEP 0: Initialization and parameter check ###"
     cd "$AWG_DIR" || die "Error changing to $AWG_DIR"
     log "Working directory: $AWG_DIR"
+    # The list of manual actions: a new run starts it afresh, a resume after a
+    # reboot appends to it.
+    AWG_TODO_FILE="$AWG_DIR/.pending-actions"
+    [[ -f "$STATE_FILE" ]] || rm -f "$AWG_TODO_FILE"
+    _AWG_HAS_CLIENTS=0
+    if [[ -f "$SERVER_CONF_FILE" ]] && grep -q '^\[Peer\]' "$SERVER_CONF_FILE" 2>/dev/null; then
+        _AWG_HAS_CLIENTS=1
+    fi
     log "Log file: $LOG_FILE"
 
     check_os_version
@@ -6921,7 +6954,7 @@ initialize_setup() {
         # yet, and the change already has its own warning.
         if [[ "$config_exists" -eq 1 && -n "${AWG_Jc:-}" && "${AWG_GEN_SWITCHED:-0}" -ne 1 && "${AWG_AUTO_FALLBACK:-0}" -ne 1 ]]; then
             log_warn "WARNING: --preset/--jc/--jmin/--jmax on a reinstall regenerate ALL obfuscation parameters (including H1-H4/S1-S4/I1)."
-            log_warn "All existing client configs will stop connecting - reissue them after the install: sudo bash $MANAGE_SCRIPT_PATH regen"
+            _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "All existing client configs will stop connecting - reissue them after the install: sudo bash $MANAGE_SCRIPT_PATH regen"
         fi
         if [[ "${AWG_GEN_SWITCHED:-0}" -eq 1 ]]; then
             _awg_switch_params
@@ -6950,7 +6983,7 @@ initialize_setup() {
     # be reissued.
     if [[ -n "${AWG_I1_PIN:-}" ]]; then
         if [[ "${CLI_I1_SET:-0}" -eq 1 && "$config_exists" -eq 1 && "${AWG_GEN_SWITCHED:-0}" -ne 1 && "${AWG_AUTO_FALLBACK:-0}" -ne 1 ]]; then
-            log_warn "I1 will be replaced with the value from --i1. Existing clients keep the old I1 - reissue them after the install and re-import on the devices: sudo bash $MANAGE_SCRIPT_PATH regen"
+            _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "I1 will be replaced with the value from --i1. Existing clients keep the old I1 - reissue them after the install and re-import on the devices: sudo bash $MANAGE_SCRIPT_PATH regen"
         fi
         AWG_I1="$AWG_I1_PIN"
     fi
@@ -6968,7 +7001,7 @@ initialize_setup() {
     if [[ "${NO_CPS:-0}" -eq 1 ]]; then
         # On a generation change there are no clients yet, nobody to reissue.
         if [[ -n "${AWG_I1:-}" && "$config_exists" -eq 1 && "${AWG_GEN_SWITCHED:-0}" -ne 1 && "${AWG_AUTO_FALLBACK:-0}" -ne 1 ]]; then
-            log_warn "WARNING: --no-cps drops the I1 (CPS) parameter. Existing client configs that still carry I1 will stop connecting - reissue them: sudo bash $MANAGE_SCRIPT_PATH regen"
+            _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "WARNING: --no-cps drops the I1 (CPS) parameter. Existing client configs that still carry I1 will stop connecting - reissue them: sudo bash $MANAGE_SCRIPT_PATH regen"
         fi
         AWG_I1=''
         log "CPS (I1) disabled (--no-cps / persisted NO_CPS=1): the desktop AmneziaVPN on macOS does not support CPS."
@@ -7023,7 +7056,7 @@ initialize_setup() {
        && { [[ "$CLI_ROUTING_MODE" != "default" ]] \
             || [[ "$_cfg_allowed_ips_mode" != "$ALLOWED_IPS_MODE" ]]; }; then
         log_warn "Routing mode changed. Existing client configs keep their old AllowedIPs."
-        log_warn "Apply the new mode to all clients: sudo bash $MANAGE_SCRIPT_PATH regen --reset-routes"
+        _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "Apply the new mode to all clients: sudo bash $MANAGE_SCRIPT_PATH regen --reset-routes"
     fi
     # Isolation change - the same operation on client configs as a routing
     # mode change: new clients get the new list, existing ones only via
@@ -7031,20 +7064,20 @@ initialize_setup() {
     if [[ "$config_exists" -eq 1 \
           && "$_cfg_client_isolation" != "$CLIENT_ISOLATION" ]]; then
         log_warn "Client isolation mode changed. Existing client configs keep their old AllowedIPs."
-        log_warn "Apply the new mode to all clients: sudo bash $MANAGE_SCRIPT_PATH regen --reset-routes"
+        _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "Apply the new mode to all clients: sudo bash $MANAGE_SCRIPT_PATH regen --reset-routes"
     fi
     # Port change: step 6 skips clients that already exist, their Endpoint
     # keeps the old port and they silently stop connecting. Hint the explicit
     # reissue - mirrors the routing-mode change warning (#170).
     if [[ "$config_exists" -eq 1 && -n "$PREV_AWG_PORT" ]]; then
         log_warn "Port changed (${PREV_AWG_PORT} -> ${AWG_PORT}). Existing client configs keep the old port in Endpoint and will lose connectivity."
-        log_warn "Reissue all clients: sudo bash $MANAGE_SCRIPT_PATH regen"
+        _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "Reissue all clients: sudo bash $MANAGE_SCRIPT_PATH regen"
     fi
     # Server-name change (D#180): affects only the vpn:// URI; existing
     # .vpnuri files keep the old name until reissued.
     if [[ "$config_exists" -eq 1 && "$_cfg_server_name" != "$AWG_SERVER_NAME" ]]; then
         log_warn "Server name changed ('${_cfg_server_name}' -> '${AWG_SERVER_NAME}'). Existing vpn:// links keep the old name."
-        log_warn "Reissue with the new name: sudo bash $MANAGE_SCRIPT_PATH regen"
+        _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "Reissue with the new name: sudo bash $MANAGE_SCRIPT_PATH regen"
     fi
 
     # Loading state
@@ -7292,7 +7325,7 @@ _awg_rehold_for_prebuilt() {
     out=$(apt-mark hold amneziawg-dkms amneziawg 2>&1) || true
     if ! _awg_pkg_held amneziawg-dkms; then
         _awg_hold_refusal_log "$out"
-        log_warn "Could not put amneziawg-dkms back on hold. Put it back by hand: sudo apt-mark hold amneziawg-dkms amneziawg. Until then, do not install amneziawg packages by hand: a second module could land next to the prebuilt one."
+        _AWG_TODO=1 log_warn "Could not put amneziawg-dkms back on hold. Put it back by hand: sudo apt-mark hold amneziawg-dkms amneziawg. Until then, do not install amneziawg packages by hand: a second module could land next to the prebuilt one."
     fi
 }
 
@@ -8302,7 +8335,7 @@ PPASRC
         log_warn "Failed to install $meta — trying next candidate."
     done
     if [[ ${#meta_candidates[@]} -gt 0 && $meta_installed -eq 0 ]]; then
-        log_warn "No kernel-headers meta-package installed - auto-rebuild on kernel upgrade may not work. A common cause is a one-off network glitch (apt does not retry downloads during the install). After the install, add it by hand: apt-get install ${meta_candidates[0]}"
+        _AWG_TODO=1 log_warn "No kernel-headers meta-package installed - auto-rebuild on kernel upgrade may not work. A common cause is a one-off network glitch (apt does not retry downloads during the install). After the install, add it by hand: apt-get install ${meta_candidates[0]}"
     fi
 
     _awg_deploy_ensure_units || true
@@ -9810,7 +9843,7 @@ AWG_IPOPTS_UNIT_EOF
             systemctl reset-failed amneziawg-ipopts-guard.service >/dev/null 2>&1 || true
             log_warn "CVE-2026-98432 guard: the rule is not in place (amneziawg-ipopts-guard status), the unit is disabled. Reason: journalctl -u amneziawg-ipopts-guard.service"
         else
-            log_warn "CVE-2026-98432 guard: the rule is not in place, and the unit could not be disabled: sudo systemctl disable amneziawg-ipopts-guard.service. Reason: journalctl -u amneziawg-ipopts-guard.service"
+            _AWG_TODO=1 log_warn "CVE-2026-98432 guard: the rule is not in place, and the unit could not be disabled: sudo systemctl disable amneziawg-ipopts-guard.service. Reason: journalctl -u amneziawg-ipopts-guard.service"
         fi
         return 1
     elif [[ "$_st" -ne 0 ]]; then
@@ -10076,11 +10109,11 @@ step4_setup_firewall() {
         setup_improved_firewall || die "UFW configuration error."
         # The CVE-2026-98432 guard does not stop the install: the VPN works
         # without it, and it can be added later on its own.
-        _awg_deploy_ipopts_guard || log_warn "The install goes on without the CVE-2026-98432 guard. Add it later: sudo bash $0 --ipopts-guard"
+        _awg_deploy_ipopts_guard || _AWG_TODO=1 log_warn "The install goes on without the CVE-2026-98432 guard. Add it later: sudo bash $0 --ipopts-guard"
         log "Step 4 completed."
     else
         log "### STEP 4: Skipping UFW configuration (--no-tweaks) ###"
-        log_warn "With --no-tweaks the CVE-2026-98432 guard (a rule against TCP packets with IP options) is not set. Add it on its own: sudo bash $0 --ipopts-guard"
+        _AWG_TODO=1 log_warn "With --no-tweaks the CVE-2026-98432 guard (a rule against TCP packets with IP options) is not set. Add it on its own: sudo bash $0 --ipopts-guard"
     fi
     update_state 5
 }
@@ -10398,7 +10431,7 @@ step7_start_service() {
 
     if systemctl is-active --quiet awg-quick@awg0; then
         log "Service already active — restarting to apply configuration..."
-        systemctl enable awg-quick@awg0 || log_warn "Failed to enable awg-quick@awg0 — check autostart manually"
+        systemctl enable awg-quick@awg0 || _AWG_TODO=1 log_warn "Failed to enable awg-quick@awg0 - check autostart manually"
         systemctl restart awg-quick@awg0 || die "restart awg-quick@awg0 error."
     else
         systemctl enable --now awg-quick@awg0 || die "enable --now error."
@@ -10509,7 +10542,9 @@ step99_finish() {
     # package renamed by a release upgrade) would stop the next install for no
     # reason the user can see.
     rm -f "$STATE_FILE" "${STATE_FILE}.lock" "$AWG_DIR/.boot_id_before_step2" \
-          "$BOOT_CRITICAL_SNAPSHOT_FILE" || log_warn "Failed to remove $STATE_FILE: while it is there, a rerun of the installer exits with code 1. Remove it by hand: rm -f $STATE_FILE"
+          "$BOOT_CRITICAL_SNAPSHOT_FILE" || _AWG_TODO=1 log_warn "Failed to remove $STATE_FILE: while it is there, a rerun of the installer exits with code 1. Remove it by hand: rm -f $STATE_FILE"
+    _awg_todo_report
+    rm -f "$AWG_TODO_FILE" 2>/dev/null || true
     log "Installation fully completed. Log: $LOG_FILE"
     log "=============================================================================="
 }

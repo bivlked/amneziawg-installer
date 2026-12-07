@@ -4623,7 +4623,7 @@ awg_jc_go_overflow() {
 # awg_jc_go_warn <Jc> <число I> : предупреждение с исправлением. Не отказ.
 awg_jc_go_warn() {
     log_warn "Jc=$1 при $2 из I1-I5: клиенты на amneziawg-go упадут на первом рукопожатии - junk-пакеты, I-пакеты и пакет рукопожатия уходят одной пачкой, а она вмещает 128 пакетов (amneziawg-go#111). Сервер на модуле ядра работает, падают клиенты."
-    log_warn "Исправить, не трогая остальные параметры: поставьте в серверном awg0.conf Jc не больше 122, примените (sudo systemctl restart awg-quick@awg0) и перевыпустите профили (sudo bash $(_awg_home_dir)/manage_amneziawg.sh regen)."
+    _AWG_TODO=1 log_warn "Исправить, не трогая остальные параметры: поставьте в серверном awg0.conf Jc не больше 122, примените (sudo systemctl restart awg-quick@awg0) и перевыпустите профили (sudo bash $(_awg_home_dir)/manage_amneziawg.sh regen)."
     # Один раз на запуск на все пути: шаг 6 зовёт и валидатор, и рендер.
     _AWG_JC_GO_WARNED=1
 }
@@ -6108,7 +6108,7 @@ generate_client() {
         endpoint=$(get_server_public_ip)
     fi
     if [[ -z "$endpoint" ]]; then
-        endpoint=$(_try_local_ip) && log_warn "Используется локальный IP сервера как Endpoint ('$endpoint') — curl до внешних сервисов не прошёл. Если сервер за NAT, поправьте Endpoint в клиентских .conf вручную."
+        endpoint=$(_try_local_ip) && _AWG_TODO=1 log_warn "Используется локальный IP сервера как Endpoint ('$endpoint') - curl до внешних сервисов не прошёл. Если сервер за NAT, поправьте Endpoint в клиентских .conf вручную."
     fi
     if [[ -z "$endpoint" ]]; then
         log_error "Не удалось определить внешний IP сервера. Задайте AWG_ENDPOINT в awgsetup_cfg.init (или переустановите с --endpoint=IP)."
