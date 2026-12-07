@@ -2170,6 +2170,8 @@ check_server() {
         log_warn " - block-ru включён, но не действует: ${_br_why}"
     elif [[ "$_br_left" == true ]]; then
         log_warn " - block-ru выключен, но его правило или набор сетей остались, клиентам может быть закрыт выход на российские адреса. Снять до конца: sudo bash $0 block-ru off"
+    elif [[ "$_br_left" == null ]]; then
+        log_warn " - block-ru выключен, но остались ли его правило или набор, ${_br_why}"
     fi
 
     if [[ "${JSON_OUTPUT:-0}" -eq 1 ]]; then
@@ -2184,7 +2186,7 @@ check_server() {
         _c_ep=$(AWG_ENDPOINT=""; safe_load_config "$CONFIG_FILE" >/dev/null 2>&1; printf '%s' "${AWG_ENDPOINT:-}")
         [[ -n "$_c_ep" ]] && _c_jep="\"$(json_escape "$_c_ep")\""
         [[ -n "$_exit_ip" ]] && _c_jexit="\"$(json_escape "$_exit_ip")\""
-        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients,\"in_both_folders\":[$_c_jboth]},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\",\"endpoint\":$_c_jep,\"exit_ip\":$_c_jexit,\"block_ru\":{\"enabled\":$_br_en,\"in_force\":$_br_force,\"networks\":$_br_n,\"leftover\":$_br_left}}"
+        json_out "{\"command\":\"check\",\"ok\":$_jok,\"service\":{\"unit\":\"awg-quick@awg0\",\"active\":$_c_svc_active},\"interface\":{\"name\":\"awg0\",\"present\":$_c_present,\"mtu\":$_c_mtu,\"addresses\":[$_c_addrs]},\"port\":{\"number\":$port,\"proto\":\"udp\",\"listening\":$_c_listen,\"source\":$_c_port_src,\"init_mismatch\":$_c_port_mismatch},\"module\":{\"loaded\":$_c_mod,\"version\":$([[ -n "$_c_mod_ver" ]] && printf '"%s"' "$(json_escape "$_c_mod_ver")" || printf 'null')},\"clients\":{\"total\":$_c_clients,\"in_both_folders\":[$_c_jboth]},\"firewall\":{\"ufw_active\":$_c_ufw_active,\"port_allowed\":$_c_allowed},\"protocol\":$_c_proto_json,\"protocol_error\":$_c_proto_err,\"script_version\":\"$(json_escape "${SCRIPT_VERSION:-}")\",\"common_version\":\"$(json_escape "${AWG_COMMON_VERSION:-}")\",\"endpoint\":$_c_jep,\"exit_ip\":$_c_jexit,\"block_ru\":{\"enabled\":$_br_en,\"in_force\":$_br_force,\"networks\":${_br_nj:-${_br_n:-0}},\"leftover\":$_br_left,\"unverified\":${_br_uj:-null}}}"
     fi
 
     if [[ "$ok" -eq 1 ]]; then
@@ -2789,6 +2791,9 @@ diagnose_server() {
     elif [[ "$_br_left" == true ]]; then
         _diag_line WARN "block-ru выключен, но его правило или набор сетей остались: клиентам может быть закрыт выход на российские адреса"
         echo "        Fix: sudo bash $0 block-ru off"
+        warn=$((warn+1))
+    elif [[ "$_br_left" == null ]]; then
+        _diag_line WARN "block-ru выключен, но остались ли его правило или набор, ${_br_why}"
         warn=$((warn+1))
     else
         _diag_line INFO "block-ru выключен: российские адреса клиентам открыты"
@@ -4562,11 +4567,18 @@ _br_rule_inert() {
 }
 
 _br_chain_inert() {
-    local c="$1" depth="$2" out r
-    out=$(iptables -w 10 -S "$c" 2> /dev/null) || return 1
+    local c="$1" depth="$2" out r rc=0
+    out=$(iptables -w 10 -S "$c" 2> /dev/null) || rc=$?
+    # Такой цепочки нет: цель встроенная (ACCEPT, LOG, MASQUERADE) или
+    # неизвестная, она считается способной пропустить клиентов. iptables
+    # отвечает на это кодом 1, а iptables-nft 1.8.10 (Ubuntu 24.04) - кодом 0
+    # с пустым выводом, поэтому цепочка признаётся только по строке -N.
+    # Прочие коды (4 - нет прав или занят xtables-lock) - ответа нет.
+    if (( rc == 1 )) || { (( rc == 0 )) && ! grep -qxF -- "-N $c" <<< "$out"; }; then return 1; fi
+    (( rc == 0 )) || return 2
     while IFS= read -r r; do
         [[ "$r" == "-A $c "* ]] || continue
-        _br_rule_inert "${r#"-A $c"}" "$depth" || return 1
+        _br_rule_inert "${r#"-A $c"}" "$depth" || return $?
     done <<< "$out"
     return 0
 }
@@ -4576,39 +4588,69 @@ _br_chain_inert() {
 _br_rule_first() {
     local want r out
     want="-A $(_br_rule)"
-    out=$(iptables -w 10 -S FORWARD 2> /dev/null) || return 1
+    out=$(iptables -w 10 -S FORWARD 2> /dev/null) || return 2
     while IFS= read -r r; do
         [[ "$r" == "-A FORWARD "* ]] || continue
         [[ "$r" == "$want" ]] && return 0
-        _br_rule_inert "${r#"-A FORWARD"}" 0 || return 1
+        _br_rule_inert "${r#"-A FORWARD"}" 0 || return $?
     done <<< "$out"
     return 1
 }
 
 # Заполняет _br_en, _br_act, _br_rule, _br_first, _br_force, _br_set (набор есть),
 # _br_left (запрет выключен, но правило или набор остались) (true/false), _br_n
-# (число сетей в наборе) и _br_why (почему включённый запрет не действует).
-# Действует запрет, только если всё сразу: юнит включён и запущен, правило есть
-# и стоит первым, набор не пуст.
+# (число сетей в наборе), _br_why (почему включённый запрет не действует) и
+# _br_unk (что проверить не удалось). Действует запрет, только если всё сразу:
+# юнит включён и запущен, правило есть и стоит первым, набор не пуст.
+# «Не удалось проверить» не равно «нет»: iptables -C отвечает 1, когда правила
+# нет, и 2, когда нет набора, а прочие коды (4 - нет прав или занят xtables-lock)
+# и отказ iptables -S или ipset list значат, что ответа нет. Такие проверки дают
+# null и в JSON, и в _br_force/_br_left, а причина называет, что не проверено.
 _br_state() {
-    local _br_l
-    _br_en=false; _br_act=false; _br_rule=false; _br_first=false; _br_force=false; _br_set=false; _br_left=false; _br_n=0; _br_why=""
+    local _br_l _br_rc=0
+    _br_en=false; _br_act=false; _br_rule=false; _br_first=false; _br_force=false; _br_set=false; _br_left=false; _br_n=0; _br_why=""; _br_unk=""; _br_nj=0; _br_uj=null
     if [[ -f "$_BR_UNIT_FILE" ]] && systemctl is-enabled "$_BR_UNIT" > /dev/null 2>&1; then _br_en=true; fi
     if systemctl is-active --quiet "$_BR_UNIT" 2> /dev/null; then _br_act=true; fi
-    # shellcheck disable=SC2046  # правило намеренно делится на слова
-    if command -v iptables > /dev/null 2>&1 && iptables -w 10 -C $(_br_rule) 2> /dev/null; then _br_rule=true; fi
-    # Правило есть, но не первое: ACCEPT из PostUp выше него пропускает клиентов.
-    # Безвредные правила выше него не мешают (_br_rule_inert).
-    if [[ "$_br_rule" == true ]] && _br_rule_first; then _br_first=true; fi
     if command -v ipset > /dev/null 2>&1; then
         if _br_l=$(ipset list "$_BR_SET" 2> /dev/null); then
             _br_set=true
             _br_n=$(awk -F': ' '/^Number of entries/ {print $2; exit}' <<< "$_br_l")
+        elif ! _br_l=$(ipset list -n 2> /dev/null) || grep -qxF -- "$_BR_SET" <<< "$_br_l"; then
+            _br_set=null; _br_unk="${_br_unk:+$_br_unk; }набор $_BR_SET (ipset list не ответил)"
         fi
     fi
     [[ "$_br_n" =~ ^[0-9]+$ ]] || _br_n=0
+    if command -v iptables > /dev/null 2>&1; then
+        # shellcheck disable=SC2046  # правило намеренно делится на слова
+        iptables -w 10 -C $(_br_rule) 2> /dev/null || _br_rc=$?
+        if (( _br_rc == 0 )); then
+            _br_rule=true
+        elif (( _br_rc == 2 )) && [[ "$_br_set" == false ]]; then
+            : # набора нет, значит, и правила на нём нет
+        elif (( _br_rc != 1 )); then
+            _br_rule=null; _br_unk="${_br_unk:+$_br_unk; }правило в FORWARD (iptables -C, код $_br_rc)"
+        fi
+    fi
+    # Правило есть, но не первое: ACCEPT из PostUp выше него пропускает клиентов.
+    # Безвредные правила выше него не мешают (_br_rule_inert).
+    if [[ "$_br_rule" == true ]]; then
+        _br_rc=0; _br_rule_first || _br_rc=$?
+        case "$_br_rc" in
+            0) _br_first=true ;;
+            1) ;;
+            *) _br_first=null; _br_unk="${_br_unk:+$_br_unk; }порядок правил в FORWARD (iptables -S не ответил)" ;;
+        esac
+    fi
+    # Для JSON: число сетей (null, когда набор не прочитан) и что проверить не
+    # удалось (null, когда проверено всё).
+    _br_nj=$_br_n; [[ "$_br_set" == null ]] && _br_nj=null
+    _br_uj=null; [[ -n "$_br_unk" ]] && _br_uj="\"$(json_escape "$_br_unk")\""
     if [[ "$_br_en" != true ]]; then
-        { [[ "$_br_rule" == true ]] || [[ "$_br_set" == true ]]; } && _br_left=true
+        if [[ "$_br_rule" == true ]] || [[ "$_br_set" == true ]]; then
+            _br_left=true
+        elif [[ -n "$_br_unk" ]]; then
+            _br_left=null; _br_why="проверить не удалось: ${_br_unk}. Это не значит, что запрета нет: iptables или ipset сейчас не ответили (занят xtables-lock, нет прав?). Повторите: sudo bash $0 block-ru"
+        fi
         return 0
     elif ! systemctl is-active --quiet awg-quick@awg0 2> /dev/null; then
         _br_why="сервис awg-quick@awg0 остановлен, запрет встанет вместе с ним (sudo systemctl start awg-quick@awg0)"
@@ -4616,6 +4658,8 @@ _br_state() {
         _br_why="прошлый запуск помощника не удался (journalctl -u awg-block-ru -n 30), правило пока держится на прежнем наборе, но юнит его после следующего старта awg0 может не вернуть. Поднять: sudo systemctl restart awg-block-ru"
     elif [[ "$_br_act" != true ]]; then
         _br_why="юнит awg-block-ru не запущен или его прошлый запуск не удался (journalctl -u awg-block-ru -n 30). Поднять: sudo systemctl restart awg-block-ru"
+    elif [[ -n "$_br_unk" ]]; then
+        _br_force=null; _br_why="проверить не удалось: ${_br_unk}. Это не значит, что запрета нет: iptables или ipset сейчас не ответили (занят xtables-lock, нет прав?). Повторите: sudo bash $0 block-ru"
     elif [[ "$_br_rule" != true ]]; then
         _br_why="правила в FORWARD нет. Вернуть: sudo systemctl restart awg-block-ru"
     elif [[ "$_br_first" != true ]]; then
@@ -4627,7 +4671,7 @@ _br_state() {
     fi
 }
 _br_json() {
-    json_out "{\"command\":\"block-ru\",\"ok\":true,\"enabled\":${_br_en},\"in_force\":${_br_force},\"active\":${_br_act},\"rule\":${_br_rule},\"rule_first\":${_br_first},\"networks\":${_br_n},\"leftover\":${_br_left},\"changed\":$1}"
+    json_out "{\"command\":\"block-ru\",\"ok\":true,\"enabled\":${_br_en},\"in_force\":${_br_force},\"active\":${_br_act},\"rule\":${_br_rule},\"rule_first\":${_br_first},\"networks\":${_br_nj:-${_br_n:-0}},\"leftover\":${_br_left},\"unverified\":${_br_uj:-null},\"changed\":$1}"
 }
 
 _block_ru_status() {
@@ -4638,6 +4682,8 @@ _block_ru_status() {
         log_warn "Запрет выхода клиентов на российские адреса включён, но НЕ действует: ${_br_why}"
     elif [[ "$_br_left" == true ]]; then
         log_warn "Запрет выхода клиентов на российские адреса выключен, но его правило или набор сетей остались: клиентам может быть закрыт выход на российские адреса. Снять до конца: sudo bash $0 block-ru off"
+    elif [[ "$_br_left" == null ]]; then
+        log_warn "Запрет выхода клиентов на российские адреса выключен, но остались ли его правило или набор, ${_br_why}"
     else
         log "Запрет выхода клиентов на российские адреса: выключен (включить: manage block-ru on)."
     fi
@@ -4725,12 +4771,13 @@ _block_ru_on() {
 }
 
 _block_ru_off() {
-    # shellcheck disable=SC2046  # правило намеренно делится на слова
+    # «И так выключен» - только когда правила и набора точно нет: непроверенное
+    # (null) снимается, как стоящее.
+    _br_state
     if [[ ! -f "$_BR_UNIT_FILE" && ! -f "$_BR_CRON" && ! -f "$_BR_HELPER" ]] \
-        && ! ipset list "$_BR_SET" > /dev/null 2>&1 \
-        && ! iptables -w 10 -C $(_br_rule) 2> /dev/null; then
+        && [[ "$_br_rule" == false && "$_br_set" == false ]]; then
         log "Запрет выхода на российские адреса и так выключен."
-        _br_state; _br_json false
+        _br_json false
         return 0
     fi
     confirm_action "выключить" "запрет выхода клиентов VPN на российские адреса" || return 1

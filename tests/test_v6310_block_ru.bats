@@ -29,7 +29,7 @@ make_list() {
 
 setup_block_env() {
     # each_manage runs both scripts in one test: no stub switch carries over.
-    unset STUB_APT_TIMEOUT STUB_APT_TIMEOUT_ON_UPDATE STUB_APT_TIMEOUT_AFTER_UNPACK STUB_START_FAIL STUB_IPT_I_FAIL STUB_IPSET_RESTORE_FAIL STUB_IPSET_HAS STUB_APT_FAIL STUB_IPSET_REAL STUB_AWG_DOWN STUB_FLOCK_FAIL STUB_APT_NEEDS_UPDATE STUB_CURL_SNAP STUB_SED_FAIL
+    unset STUB_IPT_C_RC STUB_IPT_S_RC STUB_IPT_NFT_RC0 STUB_IPSET_LIST_FAIL STUB_APT_TIMEOUT STUB_APT_TIMEOUT_ON_UPDATE STUB_APT_TIMEOUT_AFTER_UNPACK STUB_START_FAIL STUB_IPT_I_FAIL STUB_IPSET_RESTORE_FAIL STUB_IPSET_HAS STUB_APT_FAIL STUB_IPSET_REAL STUB_AWG_DOWN STUB_FLOCK_FAIL STUB_APT_NEEDS_UPDATE STUB_CURL_SNAP STUB_SED_FAIL
     MGMT_DIR=$(mktemp -d)
     mkdir -p "$MGMT_DIR/bin" "$MGMT_DIR/awg/keys" "$MGMT_DIR/systemd" "$MGMT_DIR/cron" "$MGMT_DIR/web"
     export CALLS="$MGMT_DIR/calls"; : > "$CALLS"
@@ -85,7 +85,8 @@ F="$CALLS.fw"; touch "$F"
 [[ "$1" =~ ^[0-9]+$ ]] && shift
 op="$1"; shift
 case "$op" in
-    -C) grep -qxF -- "$*" "$F" ;;
+    -C) [[ -n "${STUB_IPT_C_RC:-}" ]] && exit "$STUB_IPT_C_RC"
+        grep -qxF -- "$*" "$F" ;;
     -I) [[ -n "${STUB_IPT_I_FAIL:-}" ]] && exit 1
         { echo "$*"; cat "$F"; } > "$F.n"; mv "$F.n" "$F" ;;
     -A) echo "$*" >> "$F" ;;
@@ -93,9 +94,17 @@ case "$op" in
         n=$(grep -nxF -- "$*" "$F" | head -1 | cut -d: -f1)
         [[ -n "$n" ]] || exit 1
         sed -i "${n}d" "$F" ;;
-    -S) # another chain: its rules in $CALLS.chain.<name>, no file = no chain
+    -S) # STUB_IPT_S_RC: iptables -S fails with that code (4 = the xtables lock)
+        [[ -n "${STUB_IPT_S_RC:-}" ]] && exit "$STUB_IPT_S_RC"
+        # another chain: its rules in $CALLS.chain.<name>, no file = no chain
+        # (exit 1; with STUB_IPT_NFT_RC0, exit 0 and no output, as iptables-nft
+        # 1.8.10 answers)
         if [[ -n "${1:-}" && "$1" != FORWARD ]]; then
-            [[ -e "$CALLS.chain.$1" ]] || exit 1
+            if [[ ! -e "$CALLS.chain.$1" ]]; then
+                echo "iptables: No chain/target/match by that name." >&2
+                [[ -n "${STUB_IPT_NFT_RC0:-}" ]] && exit 0
+                exit 1
+            fi
             echo "-N $1"; sed "s/^/-A $1 /" "$CALLS.chain.$1"; exit 0
         fi
         echo "-P FORWARD DROP"; sed 's/^/-A /' "$F" ;;
@@ -122,7 +131,10 @@ case "$1" in
              # a prefix over 32 is refused, as ipset itself does
              [[ "$3" == */* && "${3##*/}" -gt 32 ]] && { echo "ipset v7: Syntax error: '$3' is out of range" >&2; exit 1; }
              echo "$3" >> "$S/$2" ;;
-    list)    if [[ "$2" == -n ]]; then ls "$S"; exit 0; fi
+    list)    # STUB_IPSET_LIST_FAIL=all: every list fails; =one: only the named set
+             [[ "${STUB_IPSET_LIST_FAIL:-}" == all ]] && { echo "ipset v7: Kernel error received" >&2; exit 1; }
+             if [[ "$2" == -n ]]; then ls "$S"; exit 0; fi
+             [[ "${STUB_IPSET_LIST_FAIL:-}" == one ]] && { echo "ipset v7: Kernel error received" >&2; exit 1; }
              [[ -e "$S/$2" ]] || { echo "The set with the given name does not exist" >&2; exit 1; }
              echo "Name: $2"; echo "Number of entries: $(grep -c . "$S/$2")" ;;
     test)    [[ -e "$S/$2" ]] || exit 1
@@ -870,6 +882,92 @@ _status_not_first() {
     each_manage _status_not_first
 }
 
+# "Could not check" is not "not there" (v6.8.0): iptables -C exits 1 when the
+# rule is absent and 2 when its set is missing; any other code, a failed
+# iptables -S or a failed ipset list mean there is no answer. The status then
+# says what was not checked, in_force is null and nothing is called missing.
+_unverified() {
+    local s="$1" what="$2" field="$3" want_rule="$4"
+    manage "$s" block-ru on
+    [ "$status" -eq 0 ] || return 1
+    case "$what" in
+        c4)  export STUB_IPT_C_RC=4 ;;
+        s4)  export STUB_IPT_S_RC=4 ;;
+        set) export STUB_IPSET_LIST_FAIL=one ;;
+        all) export STUB_IPSET_LIST_FAIL=all ;;
+    esac
+    manage "$s" block-ru --json
+    unset STUB_IPT_C_RC STUB_IPT_S_RC STUB_IPSET_LIST_FAIL
+    [ "$status" -eq 0 ] || { echo "$s $what: status $status: $stderr"; return 1; }
+    [ "$(jq -r '.in_force' <<< "$output")" = "null" ] || { echo "$s $what: '$output'"; return 1; }
+    [ "$(jq -r ".$field" <<< "$output")" = "null" ] || { echo "$s $what: $field: '$output'"; return 1; }
+    [ "$(jq -r '.rule' <<< "$output")" = "$want_rule" ] || { echo "$s $what: rule: '$output'"; return 1; }
+    [ "$(jq -r '.unverified | type' <<< "$output")" = "string" ] || { echo "$s $what: '$output'"; return 1; }
+    # the reason says it could not check, and never that the rule or set is missing
+    [[ "$stderr" == *"block-ru"* ]] || { echo "$s $what: no rerun hint: $stderr"; return 1; }
+    [[ "$stderr" != *"правила в FORWARD нет"* && "$stderr" != *"there is no rule in FORWARD"* ]] || { echo "$s $what: called missing: $stderr"; return 1; }
+    [[ "$stderr" != *"не первым"* && "$stderr" != *"not first in FORWARD"* ]] || { echo "$s $what: called not first: $stderr"; return 1; }
+    [[ "$stderr" != *"пуст"* && "$stderr" != *"set is empty"* ]] || { echo "$s $what: called empty: $stderr"; return 1; }
+    if [[ "$s" == *_en.sh ]]; then [[ "$stderr" == *"could not check"* ]]; else [[ "$stderr" == *"проверить не удалось"* ]]; fi \
+        || { echo "$s $what: $stderr"; return 1; }
+}
+_unverified_all() {
+    _unverified "$1" c4 rule null || return 1
+    setup_block_env; _unverified "$1" s4 rule_first true || return 1
+    setup_block_env; _unverified "$1" set networks true || return 1
+    setup_block_env; _unverified "$1" all networks true
+}
+@test "block-ru status: a probe that did not answer is unverified (null), not missing" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _unverified_all
+}
+
+# The same answers when nothing is wrong: rc 1 means absent, rc 2 with the set
+# gone means absent too, and the verdict stays a plain false.
+_absent_is_false() {
+    manage "$1" block-ru on
+    [ "$status" -eq 0 ] || return 1
+    : > "$CALLS.fw"
+    manage "$1" block-ru --json
+    [ "$(jq -c '[.rule, .in_force, .unverified]' <<< "$output")" = '[false,false,null]' ] || { echo "$1: '$output'"; return 1; }
+    rm -f "$CALLS.sets/$SET"
+    STUB_IPT_C_RC=2 manage "$1" block-ru --json
+    [ "$(jq -c '[.rule, .in_force, .networks, .unverified]' <<< "$output")" = '[false,false,0,null]' ] || { echo "$1 rc2: '$output'"; return 1; }
+}
+@test "block-ru status: a rule that is not there (rc 1, or rc 2 with no set) stays false, nothing unverified" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _absent_is_false
+}
+
+# iptables-nft 1.8.10 (Ubuntu 24.04) answers -S of a missing chain with code 0
+# and no output. ACCEPT above the rule must still count as letting clients
+# through, not as an empty, harmless chain.
+_nft_rc0_accept() {
+    manage "$1" block-ru on
+    [ "$status" -eq 0 ] || return 1
+    printf 'FORWARD -i awg0 -j ACCEPT\n%s\n' "$RULE" > "$CALLS.fw"
+    STUB_IPT_NFT_RC0=1 manage "$1" block-ru --json
+    [ "$(jq -c '[.rule_first, .in_force, .unverified]' <<< "$output")" = '[false,false,null]' ] || { echo "$1: '$output'"; return 1; }
+}
+@test "block-ru status: ACCEPT above the rule is caught when iptables-nft says rc 0 for a missing chain" {
+    command -v jq >/dev/null || skip "jq not available"
+    each_manage _nft_rc0_accept
+}
+
+# block-ru off on a server where the rule could not be checked must not say
+# "already off": it goes on and removes.
+_off_unverified() {
+    manage "$1" block-ru on
+    [ "$status" -eq 0 ] || return 1
+    rm -f "$MGMT_DIR/systemd/awg-block-ru.service" "$MGMT_DIR/cron/awg-block-ru" "$MGMT_DIR/awg/awg-block-ru.sh"
+    [ ! -e "$MGMT_DIR/systemd/awg-block-ru.service" ] && [ ! -e "$MGMT_DIR/awg/awg-block-ru.sh" ] || { echo "$1: files left"; return 1; }
+    STUB_IPT_C_RC=4 STUB_IPSET_LIST_FAIL=all manage "$1" block-ru off --yes
+    [[ "$stderr$output" != *"и так выключен"* && "$stderr$output" != *"already off"* ]] || { echo "$1: claimed off: $stderr"; return 1; }
+}
+@test "block-ru off: an unverified rule is not reported as already off" {
+    each_manage _off_unverified
+}
+
 # Docker on the server (v6.3.13): dockerd starts after awg-block-ru and puts its
 # own jumps on top of FORWARD. Status judges every rule above ours by what it
 # holds, never by the chain name: a non-negated docker0/br-* match, DROP,
@@ -1500,11 +1598,11 @@ _apply_empty_no_early_rule() {
 _check_shows() {
     manage "$1" check --json
     [ "$(jq -r '.command' <<< "$output")" = "check" ] || { echo "$1: no check json: '$output' $stderr"; return 1; }
-    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":false,"in_force":false,"networks":0,"leftover":false}' ] || { echo "$1: off: '$output'"; return 1; }
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":false,"in_force":false,"networks":0,"leftover":false,"unverified":null}' ] || { echo "$1: off: '$output'"; return 1; }
     manage "$1" block-ru on
     [ "$status" -eq 0 ] || { echo "$1: on: $stderr"; return 1; }
     manage "$1" check --json
-    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":true,"in_force":true,"networks":1200,"leftover":false}' ] || { echo "$1: on: '$output'"; return 1; }
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":true,"in_force":true,"networks":1200,"leftover":false,"unverified":null}' ] || { echo "$1: on: '$output'"; return 1; }
     manage "$1" check
     [[ "$output$stderr" == *block-ru*1200* ]] || { echo "$1: check text: $output $stderr"; return 1; }
     manage "$1" diagnose
@@ -1526,7 +1624,7 @@ _check_names_broken() {
     printf 'FORWARD -i awg0 -j ACCEPT
 ' > "$CALLS.fw"
     manage "$1" check --json
-    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":true,"in_force":false,"networks":1200,"leftover":false}' ] || { echo "$1: '$output'"; return 1; }
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":true,"in_force":false,"networks":1200,"leftover":false,"unverified":null}' ] || { echo "$1: '$output'"; return 1; }
     # a broken ban is a warning only: check's verdict and exit code stay as they were
     [ "$(jq -r '.ok' <<< "$output")" = "$ok_on" ] && [ "$status" -eq "$st_on" ] || { echo "$1: verdict moved: ok_on=$ok_on st_on=$st_on now '$output' $status"; return 1; }
     manage "$1" check
@@ -1542,7 +1640,7 @@ _leftover_named() {
     # a hand-disabled unit): neither check nor diagnose may call the ban off
     printf '%s\n' "$RULE" > "$CALLS.fw"
     manage "$1" check --json
-    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":false,"in_force":false,"networks":0,"leftover":true}' ] || { echo "$1: '$output'"; return 1; }
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":false,"in_force":false,"networks":0,"leftover":true,"unverified":null}' ] || { echo "$1: '$output'"; return 1; }
     manage "$1" check
     [[ "$stderr" == *block-ru*"block-ru off"* ]] || { echo "$1: check text: $output $stderr"; return 1; }
     manage "$1" diagnose
@@ -1560,7 +1658,7 @@ _diagnose_off_line() {
     [[ "$output$stderr" == *"block-ru выключен: российские адреса клиентам открыты"* || "$output$stderr" == *"block-ru is off: Russian addresses are open to clients"* ]] \
         || { echo "$1: no off line: $output $stderr"; return 1; }
     manage "$1" check --json
-    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":false,"in_force":false,"networks":0,"leftover":false}' ] || { echo "$1: '$output'"; return 1; }
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":false,"in_force":false,"networks":0,"leftover":false,"unverified":null}' ] || { echo "$1: '$output'"; return 1; }
 }
 @test "diagnose says block-ru is off on a server without it, check --json has leftover false" {
     command -v jq >/dev/null || skip "jq not available"
@@ -1571,7 +1669,7 @@ _leftover_empty_set() {
     # only an empty set is left (ipset flush, then a failed destroy): still a leftover
     mkdir -p "$CALLS.sets"; : > "$CALLS.sets/awg_block_ru"
     manage "$1" check --json
-    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":false,"in_force":false,"networks":0,"leftover":true}' ] || { echo "$1: '$output'"; return 1; }
+    [ "$(jq -c '.block_ru' <<< "$output")" = '{"enabled":false,"in_force":false,"networks":0,"leftover":true,"unverified":null}' ] || { echo "$1: '$output'"; return 1; }
     manage "$1" diagnose
     [[ "$output$stderr" == *block-ru*"block-ru off"* ]] || { echo "$1: diagnose: $output $stderr"; return 1; }
 }

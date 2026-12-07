@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - **`manage restore` writes the client expiry cron for this server's directory.** The cron line used to come from the backup together with the directory of the server where the backup was taken; restore now writes it anew and rolls back if it cannot.
+- **`block-ru`, `check` and `diagnose` tell "could not check" from "the block is not there".** When iptables or ipset did not answer (the xtables lock was held, no rights), the status no longer says "there is no rule in FORWARD", "not first" or "the set is empty": it names what could not be checked and suggests running again, and in JSON `in_force` and the unchecked fields become `null`, with a new `unverified` field holding the reason. `block-ru off` then does not answer "already off" but removes the block. Also, an `ACCEPT` rule above the block is now caught where iptables-nft 1.8.10 answers a query for a missing chain with code 0.
 - **`--uninstall` is more careful with mounts.** If something is mounted inside the work directory, it leaves the directory and asks you to unmount it. If the directory cannot be removed completely, it names what is left and exits with code 1.
 
 ## [6.7.0] - 2026-12-06
