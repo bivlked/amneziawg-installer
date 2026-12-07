@@ -66,6 +66,14 @@ COMMON_SCRIPT_URL="https://raw.githubusercontent.com/bivlked/amneziawg-installer
 COMMON_SCRIPT_PATH="$AWG_DIR/awg_common.sh"
 MANAGE_SCRIPT_URL="https://raw.githubusercontent.com/bivlked/amneziawg-installer/${AWG_BRANCH}/manage_amneziawg_en.sh"
 MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
+# The default work directory, the pointer to a non-default one (--conf-dir) and
+# the global installer lock (#268). _AWG_FS_ROOT is empty; tests use a sandbox.
+_AWG_DEFAULT_DIR="$AWG_DIR"
+AWG_DIR_POINTER="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}"
+AWG_GLOBAL_LOCK="/run/amneziawg-installer.lock"
+_AWG_FS_ROOT=""
+_AWG_DIR_CUSTOM=0
+CLI_CONF_DIR=""; CLI_CONF_DIR_SET=0
 
 # SHA256 checksums of downloaded scripts. Updated at each release.
 # Verified in step5_download_scripts() after curl.
@@ -352,6 +360,7 @@ while [[ $# -gt 0 ]]; do
         --no-prebuilt)   NO_PREBUILT=1; CLI_NO_PREBUILT=1 ;;
         --client-ipv6-direct) CLI_CLIENT_IPV6_DIRECT=1 ;;
         --clients-subdir) CLI_CLIENTS_SUBDIR=1 ;;
+        --conf-dir=*)    CLI_CONF_DIR="${1#*=}"; CLI_CONF_DIR_SET=1 ;;
         --keep-packages) KEEP_PACKAGES=1; CLI_KEEP_PACKAGES=1 ;;
         --force|-f)      FORCE_REINSTALL=1 ;;
         --repair-module) REPAIR_MODULE=1 ;;
@@ -373,8 +382,8 @@ done
 if [[ "$REPAIR_MODULE" -eq 1 ]]; then
     for _a in "${_AWG_ARGV[@]}"; do
         case "$_a" in
-            --repair-module|--verbose|-v|--no-color) ;;
-            *) printf '%s\n' "--repair-module does not combine with $_a: run it on its own (only --verbose and --no-color are allowed)." >&2
+            --repair-module|--verbose|-v|--no-color|--conf-dir=*) ;;
+            *) printf '%s\n' "--repair-module does not combine with $_a: run it on its own (only --verbose, --no-color and --conf-dir are allowed)." >&2
                exit 2 ;;
         esac
     done
@@ -384,12 +393,234 @@ fi
 if [[ "$IPOPTS_GUARD" -eq 1 ]]; then
     for _a in "${_AWG_ARGV[@]}"; do
         case "$_a" in
-            --ipopts-guard|--verbose|-v|--no-color) ;;
-            *) printf '%s\n' "--ipopts-guard does not combine with $_a: run it on its own (only --verbose and --no-color are allowed)." >&2
+            --ipopts-guard|--verbose|-v|--no-color|--conf-dir=*) ;;
+            *) printf '%s\n' "--ipopts-guard does not combine with $_a: run it on its own (only --verbose, --no-color and --conf-dir are allowed)." >&2
                exit 2 ;;
         esac
     done
     unset _a
+fi
+
+# --- Work directory: --conf-dir and the pointer (issue #268) ---
+# The default is /root/awg. --conf-dir sets another one; the installer writes
+# its path to the pointer AWG_DIR_POINTER, so a re-run after a reboot,
+# --uninstall, manage and awg_common.sh find the directory without the flag.
+
+# The path fits a cron line, sed s|...| and a systemd unit: absolute, only Latin
+# letters, digits and . _ - /, no // and no . or .. components; the caller strips
+# a final /. The function is the same text in all six scripts.
+_awg_dir_syntax_ok() {
+    local p="${1-}"
+    [[ "$p" =~ ^/[A-Za-z0-9._/-]+$ ]] || return 1
+    [[ "$p" != *//* && "$p" != */ ]] || return 1
+    [[ "/$p/" != */./* && "/$p/" != */../* ]] || return 1
+    return 0
+}
+
+# The pointer to the work directory of a non-default installation: a regular
+# file owned by the running user, not writable by the group or others, exactly
+# one line with the path to an existing directory (not a symbolic link). The
+# value is never executed. No file - empty stdout and code 0; broken - code 1
+# and the reason on stdout. The function is the same text in all six scripts.
+_awg_dir_read_pointer() {
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" own="" mode="" line=""
+    local -a lines=()
+    [[ -e "$f" || -L "$f" ]] || return 0
+    if [[ -L "$f" || ! -f "$f" ]]; then printf 'not a regular file'; return 1; fi
+    read -r own mode < <(stat -c '%u %a' -- "$f" 2>/dev/null) || true
+    if [[ "$own" != "$EUID" ]]; then printf 'owner is not uid %s' "$EUID"; return 1; fi
+    if [[ ! "$mode" =~ ^[0-7]+$ ]] || (( 8#$mode & 8#022 )); then printf 'writable by group or others'; return 1; fi
+    if ! mapfile -t lines < "$f"; then printf 'unreadable'; return 1; fi
+    if (( ${#lines[@]} != 1 )); then printf 'not exactly one line'; return 1; fi
+    line="${lines[0]}"
+    [[ "$line" == / ]] || line="${line%/}"
+    if ! _awg_dir_syntax_ok "$line"; then printf 'bad path'; return 1; fi
+    if [[ -L "$line" || ! -d "$line" ]]; then printf 'no directory %s' "$line"; return 1; fi
+    printf '%s\n' "$line"
+}
+
+# The directory holds an installation (settings or an install step).
+_awg_dir_has_install() {
+    [[ -e "$1/awgsetup_cfg.init" || -e "$1/setup_state" ]]
+}
+
+# This installer started the directory: it holds an installation or its marker.
+_awg_dir_owned() {
+    _awg_dir_has_install "$1" || [[ -e "$1/.awg-installer" ]]
+}
+
+# Whether a new directory suits --conf-dir. 0 - yes; 1 - no, the reason on stdout.
+# The file system is looked at through the prefix _AWG_FS_ROOT (empty; tests
+# point it at a sandbox), the owner is compared with EUID (root on a server).
+_awg_dir_check_new() {
+    local p="$1" q="" c real own mode last="" opts=""
+    local -a parts=()
+    if ! _awg_dir_syntax_ok "$p"; then
+        printf 'an absolute path of Latin letters, digits and . _ - / is required'
+        return 1
+    fi
+    if [[ "${p#/}" != */* ]]; then
+        printf 'a top-level directory like %s will not do, use a nested one such as /opt/awg' "$p"
+        return 1
+    fi
+    case "$p/" in
+        /proc/*|/sys/*|/dev/*|/run/*|/tmp/*|/var/tmp/*|/boot/*|/etc/amnezia/*)
+            printf '%s is a system or temporary directory' "$p"
+            return 1 ;;
+    esac
+    IFS=/ read -ra parts <<< "${p#/}"
+    for c in "${parts[@]}"; do
+        q+="/$c"
+        real="${_AWG_FS_ROOT}$q"
+        if [[ -L "$real" ]]; then
+            printf '%s is a symbolic link, give the real path' "$q"
+            return 1
+        fi
+        [[ -e "$real" ]] || break
+        if [[ ! -d "$real" ]]; then
+            printf '%s is not a directory' "$q"
+            return 1
+        fi
+        last="$real"
+        own=""; mode=""
+        read -r own mode < <(stat -c '%u %a' -- "$real" 2>/dev/null) || true
+        if [[ "$own" != "$EUID" ]]; then
+            printf '%s is not owned by root' "$q"
+            return 1
+        fi
+        if [[ "$q" != "$p" ]] && { [[ ! "$mode" =~ ^[0-7]+$ ]] || (( 8#$mode & 8#022 )); }; then
+            printf '%s is writable by the group or other users, so the directory with the keys inside could be swapped' "$q"
+            return 1
+        fi
+    done
+    if [[ -d "${_AWG_FS_ROOT}$p" && -n "$(ls -A "${_AWG_FS_ROOT}$p" 2>/dev/null)" ]] \
+        && ! _awg_dir_owned "${_AWG_FS_ROOT}$p"; then
+        printf '%s already holds other files, an empty or new directory is required' "$p"
+        return 1
+    fi
+    opts=$(findmnt -n -o OPTIONS -T "${last:-${_AWG_FS_ROOT}/}" 2>/dev/null) || opts=""
+    if [[ ",$opts," == *,noexec,* ]]; then
+        printf '%s is on a noexec mount, and systemd runs the block-ru helper from it' "$p"
+        return 1
+    fi
+    return 0
+}
+
+# Chooses the work directory: --conf-dir, else the pointer, else /root/awg.
+# Sets AWG_DIR and _AWG_DIR_CUSTOM (1 - not the default). An error is code 1
+# and a message on stderr; the log is not open yet, its directory is not chosen.
+_awg_dir_resolve() {
+    local ptr="" d why f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}"
+    _AWG_DIR_CUSTOM=0
+    if ! ptr=$(_awg_dir_read_pointer); then
+        printf '%s, the file that records the work directory of the installation, is broken (%s). Fix it (one line with the path to the directory) or delete it if there is no installation there.\n' "$f" "$ptr" >&2
+        return 1
+    fi
+    if [[ "${CLI_CONF_DIR_SET:-0}" -eq 1 ]]; then
+        d="${CLI_CONF_DIR-}"
+        [[ "$d" == / ]] || d="${d%/}"
+        if ! _awg_dir_syntax_ok "$d"; then
+            printf -- '--conf-dir=%s: an absolute path of Latin letters, digits and . _ - / is required, for example --conf-dir=/opt/awg\n' "${CLI_CONF_DIR-}" >&2
+            return 1
+        fi
+        if [[ -n "$ptr" && "$d" != "$ptr" ]]; then
+            printf 'The installation on this server is already in %s (recorded in %s). Run without --conf-dir.\n' "$ptr" "$f" >&2
+            return 1
+        fi
+        if [[ -z "$ptr" && "$d" != "$_AWG_DEFAULT_DIR" ]]; then
+            if _awg_dir_has_install "$_AWG_DEFAULT_DIR"; then
+                printf 'This server already has an installation in %s. Another directory is possible only after removing it (sudo bash %s --uninstall).\n' "$_AWG_DEFAULT_DIR" "$0" >&2
+                return 1
+            fi
+            if [[ "${UNINSTALL:-0}" -eq 1 ]]; then
+                if ! _awg_dir_owned "$d"; then
+                    printf '%s holds no AmneziaWG installation, nothing to remove.\n' "$d" >&2
+                    return 1
+                fi
+            elif ! why=$(_awg_dir_check_new "$d"); then
+                printf -- '--conf-dir=%s will not do: %s.\n' "$d" "$why" >&2
+                return 1
+            fi
+        fi
+        AWG_DIR="$d"
+    else
+        AWG_DIR="${ptr:-$_AWG_DEFAULT_DIR}"
+    fi
+    [[ "$AWG_DIR" == "$_AWG_DEFAULT_DIR" ]] || _AWG_DIR_CUSTOM=1
+    return 0
+}
+
+# Paths inside the work directory (the same list as the assignments at the top).
+_awg_dir_paths() {
+    CONFIG_FILE="$AWG_DIR/awgsetup_cfg.init"
+    STATE_FILE="$AWG_DIR/setup_state"
+    BOOT_CRITICAL_SNAPSHOT_FILE="$AWG_DIR/boot-critical.pkgs"
+    LOG_FILE="$AWG_DIR/install_amneziawg.log"
+    KEYS_DIR="$AWG_DIR/keys"
+    COMMON_SCRIPT_PATH="$AWG_DIR/awg_common.sh"
+    MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
+}
+
+# Ties a non-default directory to the installation: a marker in it, then under
+# a global lock (two installs with different directories do not run at once)
+# the pointer and /root/awg are checked again and the pointer is written.
+_awg_dir_claim() {
+    [[ "${_AWG_DIR_CUSTOM:-0}" -eq 1 ]] || return 0
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" ptr="" tmp=""
+    : >> "$AWG_DIR/.awg-installer" || die "Could not write the marker $AWG_DIR/.awg-installer"
+    exec 8>"$AWG_GLOBAL_LOCK" || die "Cannot open $AWG_GLOBAL_LOCK"
+    flock -n 8 || die "Another instance of the installer is running (lock $AWG_GLOBAL_LOCK). Wait for it to finish."
+    ptr=$(_awg_dir_read_pointer) || die "$f is broken ($ptr)."
+    if [[ -n "$ptr" ]]; then
+        [[ "$ptr" == "$AWG_DIR" ]] || die "The installation on this server is already in $ptr (recorded in $f), a second one in $AWG_DIR is not installed."
+        return 0
+    fi
+    if _awg_dir_has_install "$_AWG_DEFAULT_DIR"; then
+        die "This server already has an installation in $_AWG_DEFAULT_DIR, a second one in $AWG_DIR is not installed."
+    fi
+    tmp=$(mktemp "${f}.XXXXXX") || die "Could not create a temporary file next to $f"
+    if ! { printf '%s\n' "$AWG_DIR" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$f"; }; then
+        rm -f "$tmp"
+        die "Could not write $f: without it a re-run after a reboot and manage will not find $AWG_DIR."
+    fi
+    log "Work directory $AWG_DIR recorded in $f."
+}
+
+# Removes the work directory on --uninstall. A mount point inside stops it
+# (rm -rf would wipe what is mounted); the pointer goes only once the directory
+# is gone. No log after the removal: log_msg would create the log directory again.
+_awg_dir_remove() {
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" inner="" gone=0
+    if command -v findmnt > /dev/null 2>&1; then
+        inner=$(findmnt -rn -o TARGET 2>/dev/null | awk -v d="$AWG_DIR/" 'index($0, d) == 1')
+    fi
+    if [[ -n "$inner" ]]; then
+        log_error "Mounted inside $AWG_DIR: ${inner//$'\n'/, }. The directory is not removed, so as not to wipe what is mounted. Unmount it and remove the directory yourself: rm -rf $AWG_DIR"
+        return 1
+    fi
+    if mountpoint -q "$AWG_DIR" 2>/dev/null; then
+        find "$AWG_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null
+        [[ -z "$(ls -A "$AWG_DIR" 2>/dev/null)" ]] && gone=1
+    else
+        rm -rf "$AWG_DIR" 2>/dev/null
+        [[ -e "$AWG_DIR" || -L "$AWG_DIR" ]] || gone=1
+    fi
+    if (( ! gone )); then
+        log_error "$AWG_DIR was not removed completely. Remove the rest yourself: rm -rf $AWG_DIR"
+        return 1
+    fi
+    if [[ "${_AWG_DIR_CUSTOM:-0}" -eq 1 ]] && ! rm -f "$f"; then
+        printf '%s\n' "Could not remove $f: remove it yourself (rm -f $f)." >&2
+        return 1
+    fi
+    return 0
+}
+
+# Work directory (#268): --conf-dir, else the pointer of a non-default install,
+# else /root/awg. Before any dispatch: the log, state and settings live in it.
+if [[ "$HELP" -ne 1 ]]; then
+    _awg_dir_resolve || exit 1
+    _awg_dir_paths
 fi
 
 # _awg_i1_cli_check <value> : whether a --i1 value is acceptable (issue #196).
@@ -760,11 +991,11 @@ Options:
   --diagnostic          Generate diagnostic report and exit
   --repair-module       Repair the kernel module on an installed server (kernel
                         7.0.0-38 and later, packages left unconfigured by apt);
-                        combines only with --verbose and --no-color
+                        combines only with --verbose, --no-color and --conf-dir
   --ipopts-guard        Protection against CVE-2026-98432 on an installed server:
                         a rule that drops TCP packets with IP options and a unit
                         that sets it at boot. Leaves the VPN alone;
-                        combines only with --verbose and --no-color
+                        combines only with --verbose, --no-color and --conf-dir
   -v, --verbose         Verbose output for debugging (including DEBUG)
   --no-color            Disable colored terminal output
   --port=NUMBER         Set UDP port (1-65535) non-interactively
@@ -790,6 +1021,10 @@ Options:
                         (default 'AWG Server'; no quotes or control characters)
   --clients-subdir      Client files (.conf, .png, .vpnuri) go to /root/awg/clients
                         instead of /root/awg itself. New installs only
+  --conf-dir=PATH       Work directory instead of /root/awg (for example /opt/awg):
+                        settings, keys, clients, scripts and logs. New installs only.
+                        The path is recorded in /etc/amneziawg-installer.dir, so a
+                        re-run, --uninstall and manage find the directory on their own
   --mobile              Mobile setup in one flag: --preset=mobile + port 443/udp
                         (mobile carriers often kill non-standard UDP ports).
                         An explicit --port=N wins over port 443
@@ -5995,7 +6230,7 @@ step_uninstall() {
     log "=== UNINSTALL COMPLETED ==="
     # Copy log and remove working directory
     cp "$LOG_FILE" "$HOME/awg_uninstall.log" 2>/dev/null || true
-    rm -rf "$AWG_DIR" 2>/dev/null || true
+    _awg_dir_remove || exit 1
     exit 0
 }
 
@@ -6309,6 +6544,7 @@ initialize_setup() {
 
     mkdir -p "$AWG_DIR" || die "Error creating $AWG_DIR"
     chown root:root "$AWG_DIR"
+    _awg_dir_claim
 
     # Process-wide lock: prevents two install_amneziawg.sh instances from
     # running concurrently. Without it two parallel runs could read the

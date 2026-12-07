@@ -1104,11 +1104,11 @@ Options:
   --diagnostic          Generate diagnostic report
   --repair-module       Repair the kernel module on an installed server (kernel
                         7.0.0-38 and later, packages left unconfigured by apt);
-                        combines only with --verbose and --no-color
+                        combines only with --verbose, --no-color and --conf-dir
   --ipopts-guard        Protection against CVE-2026-98432 on an installed server:
                         a rule that drops TCP packets with IP options and a unit
                         that sets it at boot. Leaves the VPN alone;
-                        combines only with --verbose and --no-color
+                        combines only with --verbose, --no-color and --conf-dir
   -v, --verbose         Verbose output (including DEBUG)
   --no-color            Disable colored output
   --port=PORT           Set UDP port (1-65535; on mobile networks with DPI, 443/udp often helps)
@@ -1125,6 +1125,7 @@ Options:
   --endpoint=ADDR       External server endpoint: FQDN, IPv4 or [IPv6] (NAT)
   --server-name=NAME    Server name shown in the Amnezia app on vpn:// import (default 'AWG Server')
   --clients-subdir      Client files in /root/awg/clients instead of /root/awg itself (new installs only)
+  --conf-dir=PATH       Work directory instead of /root/awg, for example /opt/awg (new installs only)
   --mobile              Mobile setup in one flag: preset mobile + port 443/udp (an explicit --port wins)
   --protocol=2.0|3.1    Protocol generation for a new install or for one that
                         started but has not reached step 6 (default 3.1).
@@ -1165,6 +1166,9 @@ Options:
 <a id="clients-subdir-adv"></a>
 **A folder for client files (`--clients-subdir`, since 6.6.0).** By default a client's `.conf`, `.png`, `.vpnuri` and `.vpnuri.png` sit straight in `/root/awg`, as before. With this flag a new install puts them into `/root/awg/clients` (the `CLIENTS_SUBDIR=1` key in `awgsetup_cfg.init`); client keys and expiry stamps stay in `keys/` and `expiry/`. The `manage` commands find a client in either folder and change its files where they are, and the paths in `--json` answers lead to where the files really are: a program on top of the installer should take the path from there rather than build it. On a server that already has clients the flag refuses: the installer does not move files, such a server is switched by a reinstall. Run `manage backup` and copy the archive off the server (`--uninstall` deletes `/root/awg/`), then `--uninstall`, an install with `--clients-subdir` and `manage restore` of that archive: restore puts the clients into the layout of the server it runs on. If the files of one client end up in both folders, `regen`, `modify`, `rename` and `backup` refuse until one copy is left, and `check` names such clients (in `--json`, the `clients.in_both_folders` field).
 
+<a id="conf-dir-adv"></a>
+**Your own work directory (`--conf-dir`, since 6.8.0, [#268](https://github.com/bivlked/amneziawg-installer/issues/268)).** By default everything the installer sets up (the settings `awgsetup_cfg.init`, keys, client files, the scripts `manage_amneziawg.sh` and `awg_common.sh`, logs) lives in `/root/awg`. With `--conf-dir=/opt/awg` it goes to `/opt/awg`. The flag is for new installs only: if `/root/awg` already holds an installation, the installer refuses, it cannot move one (the way over is the same as for `--clients-subdir`: `manage backup`, `--uninstall`, install with the flag, `manage restore`). The path is recorded in `/etc/amneziawg-installer.dir`, so the run after a reboot, `--uninstall`, `--repair-module`, `--ipopts-guard`, `manage` and the client expiry cron find the directory on their own and the flag need not be repeated; an explicit `manage --conf-dir=PATH` wins over that file. I check the directory before the install starts: an absolute path of Latin letters, digits and `. _ - /`, not a top-level one (`/opt` will not do, `/opt/awg` will), not inside `/tmp`, `/var/tmp`, `/run`, `/proc`, `/sys`, `/dev`, `/boot` or `/etc/amnezia`, no symbolic links on the path, parent directories owned by root and not writable by other users, the directory itself new or empty, and its file system mounted without `noexec` (systemd runs the [`block-ru`](#block-ru-adv) helper from it). `--uninstall` removes the directory and the file with the path; if something is mounted inside the directory, it leaves the directory alone and asks you to unmount it. Bots and panels that look for files in `/root/awg` need the new path: the `dir` field of `manage list --json` gives it.
+
 > **Installing from Ansible or Puppet (`--no-reboot`).** With `--yes` the installer reboots the server twice by itself, and the automation tool loses its connection. With `--yes --no-reboot` it gets to the reboot, saves the step and exits with code 75. The automation tool then reboots the server itself (the `reboot` module in Ansible) and runs the same command again: the install continues from the saved step. Code 0 means the install is finished, 75 means reboot and run again, any other code is an error (1, or 2 for bad parameters). If the server is already running and the previous run did not finish, the installer does not continue it without `--force` and exits with code 1. An install takes two reboots.
 
 <a id="manage-cli-adv"></a>
@@ -1175,7 +1179,7 @@ Options:
   -h, --help            Show help
   -v, --verbose         Verbose output (for list)
   --no-color            Disable colored output
-  --conf-dir=PATH       Specify AWG directory (default: /root/awg)
+  --conf-dir=PATH       Specify AWG directory (default: the one in /etc/amneziawg-installer.dir, else /root/awg)
   --server-conf=PATH    Specify server config file
   --json                Machine-readable JSON output (v5.21.0: most commands, see the "JSON interface" section)
   --expires=DURATION    Expiry duration for add (1h, 12h, 1d, 7d, 30d, 4w)

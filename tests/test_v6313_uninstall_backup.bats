@@ -65,6 +65,8 @@ _uninstall() {
         _apt_noretry_set=0; _install_cleaned=0; _install_temp_files=()
         eval "$(awk '\''$0 ~ "^step_uninstall\\(\\) \\{" {p=1} p {print} p && /^\}$/ {exit}'\'' "'"$f"'" \
             | sed "s#< /dev/tty#<\\&9#g")"
+        # the work directory goes through the real _awg_dir_remove (#268)
+        eval "$(awk '\''$0 ~ "^_awg_dir_remove\\(\\) \\{" {p=1} p {print} p && /^\}$/ {exit}'\'' "'"$f"'")"
         rm() {
             local a
             for a in "$@"; do

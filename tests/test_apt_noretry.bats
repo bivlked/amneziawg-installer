@@ -290,7 +290,7 @@ _run_uninstall() {
         AWG_DIR="$T/awg"; CONFIG_FILE="$T/awg/none"; LOG_FILE="$T/awg/log"
         AUTO_YES=1
         _apt_noretry_set=0; _install_cleaned=0; _install_temp_files=()
-        for fn in _apt_noretry_enable _apt_noretry_disable _install_cleanup step_uninstall; do
+        for fn in _apt_noretry_enable _apt_noretry_disable _install_cleanup step_uninstall _awg_dir_remove; do
             eval "$(awk -v f="$fn" '\''$0 ~ "^" f "\\(\\) \\{" {p=1} p {print} p && /^\}$/ {exit}'\'' "'"$f"'")"
         done
         rm() {

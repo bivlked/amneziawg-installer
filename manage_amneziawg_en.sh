@@ -219,10 +219,44 @@ trap _manage_on_exit EXIT
 trap '_manage_on_signal 130' INT
 trap '_manage_on_signal 143' TERM
 
+# The path fits a cron line, sed s|...| and a systemd unit: absolute, only Latin
+# letters, digits and . _ - /, no // and no . or .. components; the caller strips
+# a final /. The function is the same text in all six scripts.
+_awg_dir_syntax_ok() {
+    local p="${1-}"
+    [[ "$p" =~ ^/[A-Za-z0-9._/-]+$ ]] || return 1
+    [[ "$p" != *//* && "$p" != */ ]] || return 1
+    [[ "/$p/" != */./* && "/$p/" != */../* ]] || return 1
+    return 0
+}
+
+# The pointer to the work directory of a non-default installation: a regular
+# file owned by the running user, not writable by the group or others, exactly
+# one line with the path to an existing directory (not a symbolic link). The
+# value is never executed. No file - empty stdout and code 0; broken - code 1
+# and the reason on stdout. The function is the same text in all six scripts.
+_awg_dir_read_pointer() {
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" own="" mode="" line=""
+    local -a lines=()
+    [[ -e "$f" || -L "$f" ]] || return 0
+    if [[ -L "$f" || ! -f "$f" ]]; then printf 'not a regular file'; return 1; fi
+    read -r own mode < <(stat -c '%u %a' -- "$f" 2>/dev/null) || true
+    if [[ "$own" != "$EUID" ]]; then printf 'owner is not uid %s' "$EUID"; return 1; fi
+    if [[ ! "$mode" =~ ^[0-7]+$ ]] || (( 8#$mode & 8#022 )); then printf 'writable by group or others'; return 1; fi
+    if ! mapfile -t lines < "$f"; then printf 'unreadable'; return 1; fi
+    if (( ${#lines[@]} != 1 )); then printf 'not exactly one line'; return 1; fi
+    line="${lines[0]}"
+    [[ "$line" == / ]] || line="${line%/}"
+    if ! _awg_dir_syntax_ok "$line"; then printf 'bad path'; return 1; fi
+    if [[ -L "$line" || ! -d "$line" ]]; then printf 'no directory %s' "$line"; return 1; fi
+    printf '%s\n' "$line"
+}
+
 # --- Argument handling ---
 COMMAND=""
 HELP_EXIT_RC=0   # C1: 0 = explicit help (exit 0); set to 1 for usage errors
 ARGS=()
+CLI_CONF_DIR_SET=0
 while [[ $# -gt 0 ]]; do
     case $1 in
         -h|--help)         COMMAND="help"; HELP_EXIT_RC=0; break ;;
@@ -230,7 +264,7 @@ while [[ $# -gt 0 ]]; do
         --no-color)        NO_COLOR=1; shift ;;
         --json)            JSON_OUTPUT=1; shift ;;
         --expires=*)       EXPIRES_DURATION="${1#*=}"; CLI_ADD_EXPIRES_SEEN=1; shift ;;
-        --conf-dir=*)      AWG_DIR="${1#*=}"; shift ;;
+        --conf-dir=*)      AWG_DIR="${1#*=}"; CLI_CONF_DIR_SET=1; shift ;;
         --server-conf=*)   SERVER_CONF_FILE="${1#*=}"; shift ;;
         --apply-mode=*)
             # Stash only; validation happens AFTER the loop (see below):
@@ -301,6 +335,22 @@ if [[ -n "${_CLI_APPLY_MODE:-}" ]]; then
             echo "$_JSON_ERR" >&2
             exit 1 ;;
     esac
+fi
+
+# Without --conf-dir the work directory comes from the pointer of a non-default
+# installation (installer with --conf-dir, #268), if there is one. help works
+# with a broken pointer too; other commands stop rather than use /root/awg.
+if [[ "$CLI_CONF_DIR_SET" -eq 0 ]]; then
+    if ! _awg_ptr=$(_awg_dir_read_pointer); then
+        if [[ "$COMMAND" != "help" ]]; then
+            _JSON_ERR="broken work directory pointer"
+            printf '%s\n' "${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}, the file that records the work directory of the installation, is broken (${_awg_ptr}). Fix it or give the directory explicitly: --conf-dir=DIR." >&2
+            exit 1
+        fi
+        _awg_ptr=""
+    fi
+    [[ -n "$_awg_ptr" ]] && AWG_DIR="$_awg_ptr"
+    unset _awg_ptr
 fi
 
 # Update paths after possible --conf-dir override
@@ -1389,9 +1439,13 @@ restore_backup() {
             return 1
         fi
     done <<< "$_exp_names"
-    if [[ -f "$td/awg-expiry" ]]; then
-        cp -a "$td/awg-expiry" /etc/cron.d/awg-expiry
-        chmod 644 /etc/cron.d/awg-expiry
+    # The expiry cron is not copied from the backup: it names the work directory
+    # of the server where the backup was taken (not /root/awg on an install with
+    # --conf-dir, #268). It is written anew for this server's directory; a
+    # failure rolls back.
+    if [[ -f "$td/awg-expiry" ]] && ! install_expiry_cron; then
+        log_error "Could not write the client expiry cron - rolling back."
+        return 1
     fi
 
     # Pre-flight: validate restored config BEFORE starting the service.
@@ -2030,7 +2084,7 @@ check_server() {
             if [[ "$_KH_CLASS" == current && "$_KH_VER" -lt 4 ]] && _kmod_installer_repair_admits; then
                 log_warn "   Rebuild: the module helper on this server is version ${_KH_VER} and does not rebuild such a module; update it and rebuild the module: sudo bash install_amneziawg_en.sh --repair-module"
             else
-                log_warn "   Rebuild: sudo bash /root/awg/manage_amneziawg.sh repair-module"
+                log_warn "   Rebuild: sudo bash $AWG_DIR/manage_amneziawg.sh repair-module"
             fi
         else
             log_warn " - amneziawg module is not loaded (normal for userspace mode)."

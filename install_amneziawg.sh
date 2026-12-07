@@ -64,6 +64,14 @@ COMMON_SCRIPT_URL="https://raw.githubusercontent.com/bivlked/amneziawg-installer
 COMMON_SCRIPT_PATH="$AWG_DIR/awg_common.sh"
 MANAGE_SCRIPT_URL="https://raw.githubusercontent.com/bivlked/amneziawg-installer/${AWG_BRANCH}/manage_amneziawg.sh"
 MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
+# Рабочая папка по умолчанию, указатель нестандартной (--conf-dir) и общая
+# блокировка установщика (#268). _AWG_FS_ROOT пуст; тесты подставляют песочницу.
+_AWG_DEFAULT_DIR="$AWG_DIR"
+AWG_DIR_POINTER="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}"
+AWG_GLOBAL_LOCK="/run/amneziawg-installer.lock"
+_AWG_FS_ROOT=""
+_AWG_DIR_CUSTOM=0
+CLI_CONF_DIR=""; CLI_CONF_DIR_SET=0
 
 # SHA256 checksums скачиваемых скриптов. Обновляются при каждом релизе.
 # Проверяются в step5_download_scripts() после curl.
@@ -340,6 +348,7 @@ while [[ $# -gt 0 ]]; do
         --no-prebuilt)   NO_PREBUILT=1; CLI_NO_PREBUILT=1 ;;
         --client-ipv6-direct) CLI_CLIENT_IPV6_DIRECT=1 ;;
         --clients-subdir) CLI_CLIENTS_SUBDIR=1 ;;
+        --conf-dir=*)    CLI_CONF_DIR="${1#*=}"; CLI_CONF_DIR_SET=1 ;;
         --keep-packages) KEEP_PACKAGES=1; CLI_KEEP_PACKAGES=1 ;;
         --force|-f)      FORCE_REINSTALL=1 ;;
         --repair-module) REPAIR_MODULE=1 ;;
@@ -360,8 +369,8 @@ done
 if [[ "$REPAIR_MODULE" -eq 1 ]]; then
     for _a in "${_AWG_ARGV[@]}"; do
         case "$_a" in
-            --repair-module|--verbose|-v|--no-color) ;;
-            *) printf '%s\n' "--repair-module не сочетается с $_a: запустите его отдельно (допустимы только --verbose и --no-color)." >&2
+            --repair-module|--verbose|-v|--no-color|--conf-dir=*) ;;
+            *) printf '%s\n' "--repair-module не сочетается с $_a: запустите его отдельно (допустимы только --verbose, --no-color и --conf-dir)." >&2
                exit 2 ;;
         esac
     done
@@ -371,12 +380,234 @@ fi
 if [[ "$IPOPTS_GUARD" -eq 1 ]]; then
     for _a in "${_AWG_ARGV[@]}"; do
         case "$_a" in
-            --ipopts-guard|--verbose|-v|--no-color) ;;
-            *) printf '%s\n' "--ipopts-guard не сочетается с $_a: запустите его отдельно (допустимы только --verbose и --no-color)." >&2
+            --ipopts-guard|--verbose|-v|--no-color|--conf-dir=*) ;;
+            *) printf '%s\n' "--ipopts-guard не сочетается с $_a: запустите его отдельно (допустимы только --verbose, --no-color и --conf-dir)." >&2
                exit 2 ;;
         esac
     done
     unset _a
+fi
+
+# --- Рабочая папка: --conf-dir и указатель (issue #268) ---
+# Папка по умолчанию /root/awg. Другую задаёт --conf-dir; её путь установщик
+# записывает в указатель AWG_DIR_POINTER, и повторный запуск после
+# перезагрузки, --uninstall, manage и awg_common.sh находят папку без флага.
+
+# Путь годится в строку cron, в sed s|...| и в юнит systemd: абсолютный,
+# только латиница, цифры и . _ - /, без // и без компонентов . и ..; конечный /
+# снимает вызывающий. Функция одна и та же во всех шести скриптах.
+_awg_dir_syntax_ok() {
+    local p="${1-}"
+    [[ "$p" =~ ^/[A-Za-z0-9._/-]+$ ]] || return 1
+    [[ "$p" != *//* && "$p" != */ ]] || return 1
+    [[ "/$p/" != */./* && "/$p/" != */../* ]] || return 1
+    return 0
+}
+
+# Указатель рабочей папки нестандартной установки: обычный файл владельца
+# процесса, без записи группы и других, ровно одна строка с путём к
+# существующей папке (не символической ссылке). Значение не исполняется.
+# Нет файла - пустой stdout и код 0; испорчен - код 1 и причина в stdout.
+# Функция одна и та же во всех шести скриптах.
+_awg_dir_read_pointer() {
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" own="" mode="" line=""
+    local -a lines=()
+    [[ -e "$f" || -L "$f" ]] || return 0
+    if [[ -L "$f" || ! -f "$f" ]]; then printf 'not a regular file'; return 1; fi
+    read -r own mode < <(stat -c '%u %a' -- "$f" 2>/dev/null) || true
+    if [[ "$own" != "$EUID" ]]; then printf 'owner is not uid %s' "$EUID"; return 1; fi
+    if [[ ! "$mode" =~ ^[0-7]+$ ]] || (( 8#$mode & 8#022 )); then printf 'writable by group or others'; return 1; fi
+    if ! mapfile -t lines < "$f"; then printf 'unreadable'; return 1; fi
+    if (( ${#lines[@]} != 1 )); then printf 'not exactly one line'; return 1; fi
+    line="${lines[0]}"
+    [[ "$line" == / ]] || line="${line%/}"
+    if ! _awg_dir_syntax_ok "$line"; then printf 'bad path'; return 1; fi
+    if [[ -L "$line" || ! -d "$line" ]]; then printf 'no directory %s' "$line"; return 1; fi
+    printf '%s\n' "$line"
+}
+
+# Установка в папке есть (настройки или шаг установки).
+_awg_dir_has_install() {
+    [[ -e "$1/awgsetup_cfg.init" || -e "$1/setup_state" ]]
+}
+
+# Папку начинал этот установщик: в ней установка или его метка.
+_awg_dir_owned() {
+    _awg_dir_has_install "$1" || [[ -e "$1/.awg-installer" ]]
+}
+
+# Годится ли новая папка для --conf-dir. 0 - да; 1 - нет, причина в stdout.
+# Файловая система смотрится через префикс _AWG_FS_ROOT (пуст; тесты
+# подставляют песочницу), владелец сверяется с EUID (на сервере это root).
+_awg_dir_check_new() {
+    local p="$1" q="" c real own mode last="" opts=""
+    local -a parts=()
+    if ! _awg_dir_syntax_ok "$p"; then
+        printf 'нужен абсолютный путь из латинских букв, цифр и знаков . _ - /'
+        return 1
+    fi
+    if [[ "${p#/}" != */* ]]; then
+        printf 'папка верхнего уровня %s не годится, нужна вложенная, например /opt/awg' "$p"
+        return 1
+    fi
+    case "$p/" in
+        /proc/*|/sys/*|/dev/*|/run/*|/tmp/*|/var/tmp/*|/boot/*|/etc/amnezia/*)
+            printf '%s - системная или временная папка' "$p"
+            return 1 ;;
+    esac
+    IFS=/ read -ra parts <<< "${p#/}"
+    for c in "${parts[@]}"; do
+        q+="/$c"
+        real="${_AWG_FS_ROOT}$q"
+        if [[ -L "$real" ]]; then
+            printf '%s - символическая ссылка, укажите настоящий путь' "$q"
+            return 1
+        fi
+        [[ -e "$real" ]] || break
+        if [[ ! -d "$real" ]]; then
+            printf '%s - не папка' "$q"
+            return 1
+        fi
+        last="$real"
+        own=""; mode=""
+        read -r own mode < <(stat -c '%u %a' -- "$real" 2>/dev/null) || true
+        if [[ "$own" != "$EUID" ]]; then
+            printf 'владелец %s не root' "$q"
+            return 1
+        fi
+        if [[ "$q" != "$p" ]] && { [[ ! "$mode" =~ ^[0-7]+$ ]] || (( 8#$mode & 8#022 )); }; then
+            printf 'в %s могут писать группа или другие пользователи, и папку с ключами внутри можно подменить' "$q"
+            return 1
+        fi
+    done
+    if [[ -d "${_AWG_FS_ROOT}$p" && -n "$(ls -A "${_AWG_FS_ROOT}$p" 2>/dev/null)" ]] \
+        && ! _awg_dir_owned "${_AWG_FS_ROOT}$p"; then
+        printf 'в %s уже лежат чужие файлы, нужна пустая или новая папка' "$p"
+        return 1
+    fi
+    opts=$(findmnt -n -o OPTIONS -T "${last:-${_AWG_FS_ROOT}/}" 2>/dev/null) || opts=""
+    if [[ ",$opts," == *,noexec,* ]]; then
+        printf '%s на разделе с noexec, а systemd запускает оттуда помощник block-ru' "$p"
+        return 1
+    fi
+    return 0
+}
+
+# Выбирает рабочую папку: --conf-dir, иначе указатель, иначе /root/awg.
+# Ставит AWG_DIR и _AWG_DIR_CUSTOM (1 - не папка по умолчанию). Ошибка - код 1
+# и сообщение в stderr; лог ещё не открыт, его папка пока не выбрана.
+_awg_dir_resolve() {
+    local ptr="" d why f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}"
+    _AWG_DIR_CUSTOM=0
+    if ! ptr=$(_awg_dir_read_pointer); then
+        printf 'Файл %s, где записана рабочая папка установки, испорчен (%s). Исправьте его (одна строка с путём к папке) или удалите, если установки там нет.\n' "$f" "$ptr" >&2
+        return 1
+    fi
+    if [[ "${CLI_CONF_DIR_SET:-0}" -eq 1 ]]; then
+        d="${CLI_CONF_DIR-}"
+        [[ "$d" == / ]] || d="${d%/}"
+        if ! _awg_dir_syntax_ok "$d"; then
+            printf -- '--conf-dir=%s: нужен абсолютный путь из латинских букв, цифр и знаков . _ - /, например --conf-dir=/opt/awg\n' "${CLI_CONF_DIR-}" >&2
+            return 1
+        fi
+        if [[ -n "$ptr" && "$d" != "$ptr" ]]; then
+            printf 'Установка на этом сервере уже в %s (записано в %s). Запускайте без --conf-dir.\n' "$ptr" "$f" >&2
+            return 1
+        fi
+        if [[ -z "$ptr" && "$d" != "$_AWG_DEFAULT_DIR" ]]; then
+            if _awg_dir_has_install "$_AWG_DEFAULT_DIR"; then
+                printf 'На сервере уже есть установка в %s. В другую папку можно ставить только после её удаления (sudo bash %s --uninstall).\n' "$_AWG_DEFAULT_DIR" "$0" >&2
+                return 1
+            fi
+            if [[ "${UNINSTALL:-0}" -eq 1 ]]; then
+                if ! _awg_dir_owned "$d"; then
+                    printf 'В %s нет установки AmneziaWG, удалять нечего.\n' "$d" >&2
+                    return 1
+                fi
+            elif ! why=$(_awg_dir_check_new "$d"); then
+                printf -- '--conf-dir=%s не подходит: %s.\n' "$d" "$why" >&2
+                return 1
+            fi
+        fi
+        AWG_DIR="$d"
+    else
+        AWG_DIR="${ptr:-$_AWG_DEFAULT_DIR}"
+    fi
+    [[ "$AWG_DIR" == "$_AWG_DEFAULT_DIR" ]] || _AWG_DIR_CUSTOM=1
+    return 0
+}
+
+# Пути внутри рабочей папки (тот же список, что в присваиваниях наверху).
+_awg_dir_paths() {
+    CONFIG_FILE="$AWG_DIR/awgsetup_cfg.init"
+    STATE_FILE="$AWG_DIR/setup_state"
+    BOOT_CRITICAL_SNAPSHOT_FILE="$AWG_DIR/boot-critical.pkgs"
+    LOG_FILE="$AWG_DIR/install_amneziawg.log"
+    KEYS_DIR="$AWG_DIR/keys"
+    COMMON_SCRIPT_PATH="$AWG_DIR/awg_common.sh"
+    MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
+}
+
+# Закрепляет нестандартную папку за установкой: метка в папке, затем под
+# общей блокировкой (две установки с разными папками не идут одновременно)
+# повторная проверка указателя и /root/awg и запись указателя.
+_awg_dir_claim() {
+    [[ "${_AWG_DIR_CUSTOM:-0}" -eq 1 ]] || return 0
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" ptr="" tmp=""
+    : >> "$AWG_DIR/.awg-installer" || die "Не удалось записать метку $AWG_DIR/.awg-installer"
+    exec 8>"$AWG_GLOBAL_LOCK" || die "Не могу открыть $AWG_GLOBAL_LOCK"
+    flock -n 8 || die "Другой экземпляр установщика уже работает (блокировка $AWG_GLOBAL_LOCK). Дождитесь его завершения."
+    ptr=$(_awg_dir_read_pointer) || die "Файл $f испорчен ($ptr)."
+    if [[ -n "$ptr" ]]; then
+        [[ "$ptr" == "$AWG_DIR" ]] || die "Установка на этом сервере уже в $ptr (записано в $f), вторая в $AWG_DIR не ставится."
+        return 0
+    fi
+    if _awg_dir_has_install "$_AWG_DEFAULT_DIR"; then
+        die "На сервере уже есть установка в $_AWG_DEFAULT_DIR, вторая в $AWG_DIR не ставится."
+    fi
+    tmp=$(mktemp "${f}.XXXXXX") || die "Не удалось создать временный файл рядом с $f"
+    if ! { printf '%s\n' "$AWG_DIR" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$f"; }; then
+        rm -f "$tmp"
+        die "Не удалось записать $f: без него повторный запуск после перезагрузки и manage не найдут $AWG_DIR."
+    fi
+    log "Рабочая папка $AWG_DIR записана в $f."
+}
+
+# Удаление рабочей папки при --uninstall. Точку монтирования внутри не трогаем
+# (rm -rf стёр бы смонтированное); указатель снимаем, только когда папки нет.
+# После удаления log не зовём: log_msg создал бы папку лога заново.
+_awg_dir_remove() {
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" inner="" gone=0
+    if command -v findmnt > /dev/null 2>&1; then
+        inner=$(findmnt -rn -o TARGET 2>/dev/null | awk -v d="$AWG_DIR/" 'index($0, d) == 1')
+    fi
+    if [[ -n "$inner" ]]; then
+        log_error "Внутри $AWG_DIR смонтировано: ${inner//$'\n'/, }. Папку не удаляю, чтобы не стереть смонтированное. Отмонтируйте и удалите её сами: rm -rf $AWG_DIR"
+        return 1
+    fi
+    if mountpoint -q "$AWG_DIR" 2>/dev/null; then
+        find "$AWG_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null
+        [[ -z "$(ls -A "$AWG_DIR" 2>/dev/null)" ]] && gone=1
+    else
+        rm -rf "$AWG_DIR" 2>/dev/null
+        [[ -e "$AWG_DIR" || -L "$AWG_DIR" ]] || gone=1
+    fi
+    if (( ! gone )); then
+        log_error "Папка $AWG_DIR удалена не полностью. Удалите остаток сами: rm -rf $AWG_DIR"
+        return 1
+    fi
+    if [[ "${_AWG_DIR_CUSTOM:-0}" -eq 1 ]] && ! rm -f "$f"; then
+        printf '%s\n' "Не удалось удалить $f: удалите его сами (rm -f $f)." >&2
+        return 1
+    fi
+    return 0
+}
+
+# Рабочая папка (#268): --conf-dir, иначе указатель нестандартной установки,
+# иначе /root/awg. До любой диспетчеризации: лог, состояние и настройки лежат в ней.
+if [[ "$HELP" -ne 1 ]]; then
+    _awg_dir_resolve || exit 1
+    _awg_dir_paths
 fi
 
 # _awg_i1_cli_check <значение> : годится ли значение --i1 (issue #196).
@@ -739,11 +970,11 @@ show_help() {
   --diagnostic          Создать диагностический отчет и выйти
   --repair-module       Починить модуль ядра на уже установленном сервере (ядро
                         7.0.0-38 и новее, недонастроенные пакеты после apt);
-                        сочетается только с --verbose и --no-color
+                        сочетается только с --verbose, --no-color и --conf-dir
   --ipopts-guard        Защита от CVE-2026-98432 на уже установленном сервере:
                         правило, отбрасывающее TCP-пакеты с IP-опциями, и юнит,
                         который ставит его при загрузке. VPN не трогает;
-                        сочетается только с --verbose и --no-color
+                        сочетается только с --verbose, --no-color и --conf-dir
   -v, --verbose         Расширенный вывод для отладки (включая DEBUG)
   --no-color            Отключить цветной вывод в терминале
   --port=НОМЕР          Установить UDP порт (1-65535) неинтерактивно
@@ -769,6 +1000,10 @@ show_help() {
                         (по умолчанию 'AWG Server'; без кавычек и управляющих символов)
   --clients-subdir      Файлы клиентов (.conf, .png, .vpnuri) в /root/awg/clients,
                         а не прямо в /root/awg. Только для новой установки
+  --conf-dir=ПУТЬ       Рабочая папка вместо /root/awg (например /opt/awg): настройки,
+                        ключи, клиенты, скрипты и логи. Только для новой установки.
+                        Путь запоминается в /etc/amneziawg-installer.dir, поэтому
+                        повторный запуск, --uninstall и manage находят папку сами
   --mobile              Мобильный сетап одним флагом: --preset=mobile + порт 443/udp
                         (мобильные операторы часто глушат нестандартные UDP-порты).
                         Явный --port=N выигрывает над портом 443
@@ -5873,7 +6108,7 @@ step_uninstall() {
     log "=== ДЕИНСТАЛЛЯЦИЯ ЗАВЕРШЕНА ==="
     # Копируем лог и удаляем рабочую директорию
     cp "$LOG_FILE" "$HOME/awg_uninstall.log" 2>/dev/null || true
-    rm -rf "$AWG_DIR" 2>/dev/null || true
+    _awg_dir_remove || exit 1
     exit 0
 }
 
@@ -6188,6 +6423,7 @@ initialize_setup() {
 
     mkdir -p "$AWG_DIR" || die "Ошибка создания $AWG_DIR"
     chown root:root "$AWG_DIR"
+    _awg_dir_claim
 
     # Process-wide lock: предотвращает запуск двух экземпляров install_amneziawg.sh
     # одновременно. Без него два concurrent запуска могли бы прочитать одинаковый

@@ -216,10 +216,44 @@ trap _manage_on_exit EXIT
 trap '_manage_on_signal 130' INT
 trap '_manage_on_signal 143' TERM
 
+# Путь годится в строку cron, в sed s|...| и в юнит systemd: абсолютный,
+# только латиница, цифры и . _ - /, без // и без компонентов . и ..; конечный /
+# снимает вызывающий. Функция одна и та же во всех шести скриптах.
+_awg_dir_syntax_ok() {
+    local p="${1-}"
+    [[ "$p" =~ ^/[A-Za-z0-9._/-]+$ ]] || return 1
+    [[ "$p" != *//* && "$p" != */ ]] || return 1
+    [[ "/$p/" != */./* && "/$p/" != */../* ]] || return 1
+    return 0
+}
+
+# Указатель рабочей папки нестандартной установки: обычный файл владельца
+# процесса, без записи группы и других, ровно одна строка с путём к
+# существующей папке (не символической ссылке). Значение не исполняется.
+# Нет файла - пустой stdout и код 0; испорчен - код 1 и причина в stdout.
+# Функция одна и та же во всех шести скриптах.
+_awg_dir_read_pointer() {
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" own="" mode="" line=""
+    local -a lines=()
+    [[ -e "$f" || -L "$f" ]] || return 0
+    if [[ -L "$f" || ! -f "$f" ]]; then printf 'not a regular file'; return 1; fi
+    read -r own mode < <(stat -c '%u %a' -- "$f" 2>/dev/null) || true
+    if [[ "$own" != "$EUID" ]]; then printf 'owner is not uid %s' "$EUID"; return 1; fi
+    if [[ ! "$mode" =~ ^[0-7]+$ ]] || (( 8#$mode & 8#022 )); then printf 'writable by group or others'; return 1; fi
+    if ! mapfile -t lines < "$f"; then printf 'unreadable'; return 1; fi
+    if (( ${#lines[@]} != 1 )); then printf 'not exactly one line'; return 1; fi
+    line="${lines[0]}"
+    [[ "$line" == / ]] || line="${line%/}"
+    if ! _awg_dir_syntax_ok "$line"; then printf 'bad path'; return 1; fi
+    if [[ -L "$line" || ! -d "$line" ]]; then printf 'no directory %s' "$line"; return 1; fi
+    printf '%s\n' "$line"
+}
+
 # --- Обработка аргументов ---
 COMMAND=""
 HELP_EXIT_RC=0   # C1: 0 = явный help (exit 0); ставится в 1 для ошибок использования
 ARGS=()
+CLI_CONF_DIR_SET=0
 while [[ $# -gt 0 ]]; do
     case $1 in
         -h|--help)         COMMAND="help"; HELP_EXIT_RC=0; break ;;
@@ -227,7 +261,7 @@ while [[ $# -gt 0 ]]; do
         --no-color)        NO_COLOR=1; shift ;;
         --json)            JSON_OUTPUT=1; shift ;;
         --expires=*)       EXPIRES_DURATION="${1#*=}"; CLI_ADD_EXPIRES_SEEN=1; shift ;;
-        --conf-dir=*)      AWG_DIR="${1#*=}"; shift ;;
+        --conf-dir=*)      AWG_DIR="${1#*=}"; CLI_CONF_DIR_SET=1; shift ;;
         --server-conf=*)   SERVER_CONF_FILE="${1#*=}"; shift ;;
         --apply-mode=*)
             # Только запоминаем; валидация - ПОСЛЕ цикла (см. ниже): внутри
@@ -296,6 +330,22 @@ if [[ -n "${_CLI_APPLY_MODE:-}" ]]; then
             echo "$_JSON_ERR" >&2
             exit 1 ;;
     esac
+fi
+
+# Без --conf-dir рабочая папка берётся из указателя нестандартной установки
+# (установщик с --conf-dir, #268), если он есть. help работает и при
+# испорченном указателе, остальные команды останавливаются, а не идут в /root/awg.
+if [[ "$CLI_CONF_DIR_SET" -eq 0 ]]; then
+    if ! _awg_ptr=$(_awg_dir_read_pointer); then
+        if [[ "$COMMAND" != "help" ]]; then
+            _JSON_ERR="broken work directory pointer"
+            printf '%s\n' "Файл ${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}, где записана рабочая папка установки, испорчен (${_awg_ptr}). Исправьте его или укажите папку явно: --conf-dir=ПАПКА." >&2
+            exit 1
+        fi
+        _awg_ptr=""
+    fi
+    [[ -n "$_awg_ptr" ]] && AWG_DIR="$_awg_ptr"
+    unset _awg_ptr
 fi
 
 # Обновляем пути после возможного переопределения --conf-dir
@@ -1360,9 +1410,12 @@ restore_backup() {
             return 1
         fi
     done <<< "$_exp_names"
-    if [[ -f "$td/awg-expiry" ]]; then
-        cp -a "$td/awg-expiry" /etc/cron.d/awg-expiry
-        chmod 644 /etc/cron.d/awg-expiry
+    # cron срока не копируется из бэкапа: в нём путь рабочей папки сервера, где
+    # бэкап снят (у установки с --conf-dir это не /root/awg, #268). Он пишется
+    # заново для папки этого сервера; не записался - откат.
+    if [[ -f "$td/awg-expiry" ]] && ! install_expiry_cron; then
+        log_error "Не удалось записать cron срока действия клиентов - запуск отката."
+        return 1
     fi
 
     # Pre-flight: валидация восстановленного конфига ДО старта сервиса.
@@ -1990,7 +2043,7 @@ check_server() {
             if [[ "$_KH_CLASS" == current && "$_KH_VER" -lt 4 ]] && _kmod_installer_repair_admits; then
                 log_warn "   Пересборка: помощник модуля на этом сервере версии ${_KH_VER} и такой модуль не пересобирает; обновите его и пересоберите модуль: sudo bash install_amneziawg.sh --repair-module"
             else
-                log_warn "   Пересборка: sudo bash /root/awg/manage_amneziawg.sh repair-module"
+                log_warn "   Пересборка: sudo bash $AWG_DIR/manage_amneziawg.sh repair-module"
             fi
         else
             log_warn " - Модуль amneziawg не загружен (для userspace-режима это норма)."

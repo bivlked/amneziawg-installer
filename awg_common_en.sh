@@ -14,7 +14,57 @@
 # ==============================================================================
 
 # --- Constants (can be overridden before source) ---
-AWG_DIR="${AWG_DIR:-/root/awg}"
+# The path fits a cron line, sed s|...| and a systemd unit: absolute, only Latin
+# letters, digits and . _ - /, no // and no . or .. components; the caller strips
+# a final /. The function is the same text in all six scripts.
+_awg_dir_syntax_ok() {
+    local p="${1-}"
+    [[ "$p" =~ ^/[A-Za-z0-9._/-]+$ ]] || return 1
+    [[ "$p" != *//* && "$p" != */ ]] || return 1
+    [[ "/$p/" != */./* && "/$p/" != */../* ]] || return 1
+    return 0
+}
+
+# The pointer to the work directory of a non-default installation: a regular
+# file owned by the running user, not writable by the group or others, exactly
+# one line with the path to an existing directory (not a symbolic link). The
+# value is never executed. No file - empty stdout and code 0; broken - code 1
+# and the reason on stdout. The function is the same text in all six scripts.
+_awg_dir_read_pointer() {
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" own="" mode="" line=""
+    local -a lines=()
+    [[ -e "$f" || -L "$f" ]] || return 0
+    if [[ -L "$f" || ! -f "$f" ]]; then printf 'not a regular file'; return 1; fi
+    read -r own mode < <(stat -c '%u %a' -- "$f" 2>/dev/null) || true
+    if [[ "$own" != "$EUID" ]]; then printf 'owner is not uid %s' "$EUID"; return 1; fi
+    if [[ ! "$mode" =~ ^[0-7]+$ ]] || (( 8#$mode & 8#022 )); then printf 'writable by group or others'; return 1; fi
+    if ! mapfile -t lines < "$f"; then printf 'unreadable'; return 1; fi
+    if (( ${#lines[@]} != 1 )); then printf 'not exactly one line'; return 1; fi
+    line="${lines[0]}"
+    [[ "$line" == / ]] || line="${line%/}"
+    if ! _awg_dir_syntax_ok "$line"; then printf 'bad path'; return 1; fi
+    if [[ -L "$line" || ! -d "$line" ]]; then printf 'no directory %s' "$line"; return 1; fi
+    printf '%s\n' "$line"
+}
+
+# Work directory: AWG_DIR set by the caller, else the pointer of a non-default
+# installation (installer with --conf-dir, #268), else /root/awg. A broken
+# pointer fails loading the library rather than falling back to /root/awg.
+if [[ -z "${AWG_DIR:-}" ]]; then
+    if ! AWG_DIR=$(_awg_dir_read_pointer); then
+        printf '%s\n' "awg_common.sh: ${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}, the file that records the work directory, is broken ($AWG_DIR)." >&2
+        AWG_DIR=""
+        return 1 2>/dev/null || exit 1
+    fi
+    AWG_DIR="${AWG_DIR:-/root/awg}"
+fi
+# The installation's work directory for hints to the user: the pointer or /root/awg.
+# Not AWG_DIR: restore validates an unpacked copy with AWG_DIR at a temporary directory.
+_awg_home_dir() {
+    local d=""
+    d=$(_awg_dir_read_pointer) || d=""
+    printf '%s' "${d:-/root/awg}"
+}
 CONFIG_FILE="${CONFIG_FILE:-$AWG_DIR/awgsetup_cfg.init}"
 SERVER_CONF_FILE="${SERVER_CONF_FILE:-/etc/amnezia/amneziawg/awg0.conf}"
 KEYS_DIR="${KEYS_DIR:-$AWG_DIR/keys}"
@@ -4671,7 +4721,7 @@ awg_jc_go_overflow() {
 # awg_jc_go_warn <Jc> <number of I> : a warning with the fix. Not a refusal.
 awg_jc_go_warn() {
     log_warn "Jc=$1 with $2 of I1-I5: clients on amneziawg-go will crash on the first handshake - the junk packets, the I packets and the handshake packet go out in one batch, and it holds 128 packets (amneziawg-go#111). The server on the kernel module works, the clients crash."
-    log_warn "To fix without touching the other parameters: set Jc to 122 or less in the server awg0.conf, apply it (sudo systemctl restart awg-quick@awg0) and reissue the profiles (sudo bash /root/awg/manage_amneziawg.sh regen)."
+    log_warn "To fix without touching the other parameters: set Jc to 122 or less in the server awg0.conf, apply it (sudo systemctl restart awg-quick@awg0) and reissue the profiles (sudo bash $(_awg_home_dir)/manage_amneziawg.sh regen)."
     # Once per run across all paths: step 6 calls both the validator and the render.
     _AWG_JC_GO_WARNED=1
 }

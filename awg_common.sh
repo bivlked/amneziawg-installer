@@ -14,7 +14,57 @@
 # ==============================================================================
 
 # --- Константы (могут быть переопределены до source) ---
-AWG_DIR="${AWG_DIR:-/root/awg}"
+# Путь годится в строку cron, в sed s|...| и в юнит systemd: абсолютный,
+# только латиница, цифры и . _ - /, без // и без компонентов . и ..; конечный /
+# снимает вызывающий. Функция одна и та же во всех шести скриптах.
+_awg_dir_syntax_ok() {
+    local p="${1-}"
+    [[ "$p" =~ ^/[A-Za-z0-9._/-]+$ ]] || return 1
+    [[ "$p" != *//* && "$p" != */ ]] || return 1
+    [[ "/$p/" != */./* && "/$p/" != */../* ]] || return 1
+    return 0
+}
+
+# Указатель рабочей папки нестандартной установки: обычный файл владельца
+# процесса, без записи группы и других, ровно одна строка с путём к
+# существующей папке (не символической ссылке). Значение не исполняется.
+# Нет файла - пустой stdout и код 0; испорчен - код 1 и причина в stdout.
+# Функция одна и та же во всех шести скриптах.
+_awg_dir_read_pointer() {
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" own="" mode="" line=""
+    local -a lines=()
+    [[ -e "$f" || -L "$f" ]] || return 0
+    if [[ -L "$f" || ! -f "$f" ]]; then printf 'not a regular file'; return 1; fi
+    read -r own mode < <(stat -c '%u %a' -- "$f" 2>/dev/null) || true
+    if [[ "$own" != "$EUID" ]]; then printf 'owner is not uid %s' "$EUID"; return 1; fi
+    if [[ ! "$mode" =~ ^[0-7]+$ ]] || (( 8#$mode & 8#022 )); then printf 'writable by group or others'; return 1; fi
+    if ! mapfile -t lines < "$f"; then printf 'unreadable'; return 1; fi
+    if (( ${#lines[@]} != 1 )); then printf 'not exactly one line'; return 1; fi
+    line="${lines[0]}"
+    [[ "$line" == / ]] || line="${line%/}"
+    if ! _awg_dir_syntax_ok "$line"; then printf 'bad path'; return 1; fi
+    if [[ -L "$line" || ! -d "$line" ]]; then printf 'no directory %s' "$line"; return 1; fi
+    printf '%s\n' "$line"
+}
+
+# Рабочая папка: AWG_DIR, заданный вызывающим, иначе указатель нестандартной
+# установки (установщик с --conf-dir, #268), иначе /root/awg. Испорченный
+# указатель - ошибка загрузки библиотеки, а не тихий /root/awg.
+if [[ -z "${AWG_DIR:-}" ]]; then
+    if ! AWG_DIR=$(_awg_dir_read_pointer); then
+        printf '%s\n' "awg_common.sh: файл ${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir} с рабочей папкой установки испорчен ($AWG_DIR)." >&2
+        AWG_DIR=""
+        return 1 2>/dev/null || exit 1
+    fi
+    AWG_DIR="${AWG_DIR:-/root/awg}"
+fi
+# Рабочая папка установки для подсказок пользователю: указатель или /root/awg.
+# Не AWG_DIR: restore проверяет распакованную копию, и AWG_DIR там - временная папка.
+_awg_home_dir() {
+    local d=""
+    d=$(_awg_dir_read_pointer) || d=""
+    printf '%s' "${d:-/root/awg}"
+}
 CONFIG_FILE="${CONFIG_FILE:-$AWG_DIR/awgsetup_cfg.init}"
 SERVER_CONF_FILE="${SERVER_CONF_FILE:-/etc/amnezia/amneziawg/awg0.conf}"
 KEYS_DIR="${KEYS_DIR:-$AWG_DIR/keys}"
@@ -4573,7 +4623,7 @@ awg_jc_go_overflow() {
 # awg_jc_go_warn <Jc> <число I> : предупреждение с исправлением. Не отказ.
 awg_jc_go_warn() {
     log_warn "Jc=$1 при $2 из I1-I5: клиенты на amneziawg-go упадут на первом рукопожатии - junk-пакеты, I-пакеты и пакет рукопожатия уходят одной пачкой, а она вмещает 128 пакетов (amneziawg-go#111). Сервер на модуле ядра работает, падают клиенты."
-    log_warn "Исправить, не трогая остальные параметры: поставьте в серверном awg0.conf Jc не больше 122, примените (sudo systemctl restart awg-quick@awg0) и перевыпустите профили (sudo bash /root/awg/manage_amneziawg.sh regen)."
+    log_warn "Исправить, не трогая остальные параметры: поставьте в серверном awg0.conf Jc не больше 122, примените (sudo systemctl restart awg-quick@awg0) и перевыпустите профили (sudo bash $(_awg_home_dir)/manage_amneziawg.sh regen)."
     # Один раз на запуск на все пути: шаг 6 зовёт и валидатор, и рендер.
     _AWG_JC_GO_WARNED=1
 }

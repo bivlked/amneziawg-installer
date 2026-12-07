@@ -12,6 +12,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Your own work directory: the installer flag `--conf-dir` ([#268](https://github.com/bivlked/amneziawg-installer/issues/268), requested by @onyx-zup).** `--conf-dir=/opt/awg` puts the settings, keys, client files, scripts and logs into the chosen directory instead of `/root/awg`. The path is recorded in `/etc/amneziawg-installer.dir`, so the run after a reboot, `--uninstall`, `--repair-module`, `--ipopts-guard`, `manage` and `awg_common.sh` find the directory on their own; an explicit `manage --conf-dir` still wins. The flag is for new installs only: if `/root/awg` already holds an installation, it refuses. The directory is checked before the install starts: an absolute path of Latin letters, digits and `. _ - /`, not top-level, not in system or temporary directories, no symbolic links on the path, parent directories owned by root and closed to writes by others, the directory itself new or empty, and its file system without `noexec`. Details in [ADVANCED](ADVANCED.en.md#conf-dir-adv).
+
+### Fixed
+
+- **`manage restore` writes the client expiry cron for this server's directory.** The cron line used to come from the backup together with the directory of the server where the backup was taken; restore now writes it anew and rolls back if it cannot.
+- **`--uninstall` is more careful with mounts.** If something is mounted inside the work directory, it leaves the directory and asks you to unmount it. If the directory cannot be removed completely, it names what is left and exits with code 1.
+
 ## [6.7.0] - 2026-12-06
 
 **v6.7.0** - `list --json` gets a `dir` field with the folder of the client's files, and `check` and `diagnose` show the block-ru ban.

@@ -1287,3 +1287,26 @@ _c_restore_old_lib() {
     _nope 'grep -q "stop" "$TEST_DIR/systemctl.log"'
 }
 @test "restore on a library without awg_copy_inherit refuses before stopping or touching anything" { _both _c_restore_old_lib; }
+
+# The cron line of client expiry names the work directory of the server where
+# the backup was taken. restore writes it anew for this server's directory
+# instead of copying it (--conf-dir, #268): a backup from /root/awg restored on
+# a server in another directory would otherwise run the expiry check against a
+# directory that does not exist.
+_c_restore_cron_names_this_dir() {
+    local s="$1" b
+    export EXPIRY_CRON="$TEST_DIR/cron.d/awg-expiry"
+    mkdir -p "$TEST_DIR/cron.d"
+    _make_20
+    _m "$s" add c1 --expires=7d; _ok
+    b=$(_backup "$s")
+    [ -n "$b" ]
+    _retar "$b" "$b" "printf '%s\n' 'AWG_DIR=\"/srv/elsewhere\"' '*/5 * * * * root /bin/bash -c \"source /srv/elsewhere/awg_common.sh\"' > awg-expiry"
+    tar -tzf "$b" | grep -qxE '(\./)?awg-expiry'
+    rm -f "$EXPIRY_CRON"
+    _m "$s" restore "$b"; _ok
+    grep -qxF "AWG_DIR=\"$A\"" "$EXPIRY_CRON"
+    run grep -c 'elsewhere' "$EXPIRY_CRON"
+    [ "$output" = "0" ]
+}
+@test "restore writes the expiry cron for this server's work directory, not the one in the backup" { _both _c_restore_cron_names_this_dir; }
