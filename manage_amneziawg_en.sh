@@ -4634,8 +4634,9 @@ _br_chain_inert() {
     out=$(iptables -w 10 -S "$c" 2> /dev/null) || rc=$?
     # No such chain: the target is a built-in one (ACCEPT, LOG, MASQUERADE) or
     # unknown, and it counts as able to let clients through. iptables answers
-    # that with code 1, iptables-nft 1.8.10 (Ubuntu 24.04) with code 0 and an
-    # empty output, so a chain is recognised only by its -N line. Other codes
+    # that with code 1, but code 0 with an empty output happens too (iptables-nft
+    # 1.8.10 under WSL2, measured 7 dec 2026; Ubuntu 24.04 and Debian 12/13 give
+    # 1), so a chain is recognised only by its -N line. Other codes
     # (4: no rights or the xtables lock is held) mean there is no answer.
     if (( rc == 1 )) || { (( rc == 0 )) && ! grep -qxF -- "-N $c" <<< "$out"; }; then return 1; fi
     (( rc == 0 )) || return 2

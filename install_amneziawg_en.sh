@@ -80,7 +80,7 @@ CLI_CONF_DIR=""; CLI_CONF_DIR_SET=0
 # Verification is skipped when AWG_BRANCH is overridden (test branch).
 # Format: sha256sum output (hex, 64 chars).
 COMMON_SCRIPT_SHA256="79d0369481b26b1b1706a275b35e6a4ad40ffb623c481b5965535489fd64e3fc"
-MANAGE_SCRIPT_SHA256="21546ed3ecb415bb94638d293f256886fd18d63a1e89f6dfba5b8ad9b5703191"
+MANAGE_SCRIPT_SHA256="5ef405d392e509bf76d353c7a95fc99b1b8a249e39fe2ad1f9599801dd540582"
 
 # Module pin for kernels older than 6.7 with no prebuilt (H0, 31 jul 2026). The
 # PPA module is not used there (see _kernel_supports_awg3); the module is built

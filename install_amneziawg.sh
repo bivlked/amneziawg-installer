@@ -78,7 +78,7 @@ CLI_CONF_DIR=""; CLI_CONF_DIR_SET=0
 # Если AWG_BRANCH переопределён (не v$SCRIPT_VERSION), проверка пропускается.
 # Формат: sha256sum output (hex, 64 chars).
 COMMON_SCRIPT_SHA256="9429f58f93be6fe8455f97570a8589aff3d7d3770350b8967c3a92b52cc7247b"
-MANAGE_SCRIPT_SHA256="391150bcad9b141203ecda9814825dfe0b8a086e5b117fc7d742e15afe3cde1d"
+MANAGE_SCRIPT_SHA256="3bff5225dbbd97e74cc9d426e98cc85808dc1ee192cb105493cf93712be45a80"
 
 # Пин модуля для ядер старее 6.7 без готового пакета (H0, 31 jul 2026). Модуль
 # из PPA там не используется (см. _kernel_supports_awg3): модуль собирается из

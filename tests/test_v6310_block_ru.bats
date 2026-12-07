@@ -100,7 +100,7 @@ case "$op" in
         [[ -n "${STUB_IPT_S_RC_CHAIN:-}" && "${1:-}" == "$STUB_IPT_S_RC_CHAIN" ]] && exit 4
         # another chain: its rules in $CALLS.chain.<name>, no file = no chain
         # (exit 1; with STUB_IPT_NFT_RC0, exit 0 and no output, as iptables-nft
-        # 1.8.10 answers)
+        # 1.8.10 answers under WSL2)
         if [[ -n "${1:-}" && "$1" != FORWARD ]]; then
             if [[ ! -e "$CALLS.chain.$1" ]]; then
                 echo "iptables: No chain/target/match by that name." >&2
@@ -941,7 +941,7 @@ _absent_is_false() {
     each_manage _absent_is_false
 }
 
-# iptables-nft 1.8.10 (Ubuntu 24.04) answers -S of a missing chain with code 0
+# iptables-nft 1.8.10 under WSL2 answers -S of a missing chain with code 0
 # and no output. ACCEPT above the rule must still count as letting clients
 # through, not as an empty, harmless chain.
 _nft_rc0_accept() {
