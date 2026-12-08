@@ -2289,7 +2289,7 @@ PostUp = iptables -t nat -A PREROUTING -p udp --dport 443 -j REDIRECT --to-ports
 PostDown = iptables -t nat -D PREROUTING -p udp --dport 443 -j REDIRECT --to-ports <port>
 ```
 
-If you later change the port with the `port` command, update the number in these lines too.
+Before changing the port with the `port` command, remove these lines and drop the rule with the old number (the command above with `-D`), and after the change put the lines back with the new number; if you move to 443 itself, they are no longer needed. A reinstall (`--force`) writes the `[Interface]` section anew, so add the lines again after it.
 
 > If, on the other hand, the tunnel comes up but some sites (e.g. YouTube) do not open while the VPN is connected, the cause is usually not the port but the device's IPv6 going around the tunnel. Since v5.31.0 that applies to profiles issued earlier and to your own network list (`--route-custom`): a full tunnel, the default mode included, takes IPv6 in, so this cause no longer applies to it. See the [IPv6 in IPv4-only mode](#ipv6-tunnel-adv) section for the explanation and fix.
 
@@ -2666,7 +2666,7 @@ If IPv6 is disabled on the client (`net.ipv6.conf.all.disable_ipv6=1` or `net.ip
 - an IPv6 network in `AllowedIPs`, for example `::/0`: `Error: IPv6 is disabled on nexthop device`;
 - an IPv6 address in `Address`: `Error: ipv6: IPv6 is disabled on this device`.
 
-Full-tunnel profiles, the default included, have `::/0` in `AllowedIPs`, so they will not come up on such a machine. There are two ways out: enable IPv6 (`sudo sysctl -w net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0`) or remove the IPv6 entries from the client config: keep only IPv4 networks in `AllowedIPs` (for a full tunnel that is `0.0.0.0/0`) and delete the IPv6 address from `Address` if there is one. IPv6 will not leak around the tunnel: on a machine without IPv6 it has nowhere to go. In my test on Ubuntu 24.04 an IPv4-only config came up on the same machine without errors.
+Full-tunnel profiles carry an IPv6 route in `AllowedIPs`: `::/0` in the default mode, `2000::/3` in the Amnezia list mode, so they will not come up on such a machine. There are two ways out: enable IPv6 (`sudo sysctl -w net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0`) or remove the IPv6 entries from the client config: keep only IPv4 networks in `AllowedIPs` (for a full tunnel that is `0.0.0.0/0`) and delete the IPv6 address from `Address` if there is one. IPv6 will not leak around the tunnel: on a machine without IPv6 it has nowhere to go. In my test on Ubuntu 24.04 an IPv4-only config came up on the same machine without errors. Edit the config on the client: `regen` on the server issues it again with the IPv6 route.
 
 ### Careful on a remote machine (risk of losing SSH)
 

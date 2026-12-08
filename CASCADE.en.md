@@ -276,7 +276,7 @@ set -f
 for net in $EXTRA_RU_NETS; do
     extra_total=$((extra_total + 1))
     ipset add ru_tmp "$net" -exist || {
-        echo "WARN: EXTRA_RU_NETS: did not add '$net' - expected an address or a CIDR network" >&2
+        echo "WARN: EXTRA_RU_NETS: did not add '$net' - expected an address, a CIDR network or a host name" >&2
         extra_bad=$((extra_bad + 1))
     }
 done
@@ -296,7 +296,7 @@ set -f
 for net in $EXTRA_FOREIGN_NETS; do
     foreign_total=$((foreign_total + 1))
     ipset add extra_foreign_tmp "$net" -exist || {
-        echo "WARN: EXTRA_FOREIGN_NETS: did not add '$net' - expected an address or a CIDR network" >&2
+        echo "WARN: EXTRA_FOREIGN_NETS: did not add '$net' - expected an address, a CIDR network or a host name" >&2
         foreign_bad=$((foreign_bad + 1))
     }
 done
@@ -373,7 +373,7 @@ Set your `CLIENT_SUBNET` and `AWG1_ENDPOINT` at the top, make the file executabl
 
 `EXTRA_FOREIGN_NETS` is the opposite case: addresses that should leave through the foreign exit even though they are in the Russian list. The typical example is YouTube. Part of the video is served by Google caches that sit right inside Russian ISP networks: by address that is Russia, so without this variable they go direct from AWG0. If an address is in both lists, `EXTRA_FOREIGN_NETS` wins. It works with IPv4 only, like the whole cascade. How to find the cache addresses is described [after the script steps](#foreign-nets).
 
-In both variables you can give a host name instead of an address, for example `2ip.io`: `ipset` resolves it by itself. Keep three limits in mind. The name is resolved once, when the script runs: at boot and at the scheduled list update, if you set one up. If the site changes its address, the set keeps the old one until the next run. Only the first address from the DNS answer goes into the set, and sites behind a CDN usually have several, so the rest follow the general rule. And the name is resolved by the server's own DNS, while the client may have got a different address. For a site with one stable address this works; for domains behind a CDN it is safer to list their networks. Masks like `*.com` do not work: the cascade splits traffic by address, not by domain.
+In both variables you can give a host name instead of an address, for example `2ip.io`: `ipset` resolves it by itself. Keep three limits in mind. The name is resolved once, when the script runs: at boot and at the scheduled list update, if you set one up. If the site changes its address, the set keeps the old one until the next run. Only the first address from the DNS answer goes into the set, and sites behind a CDN usually have several, so the rest follow the general rule. And the name is resolved by the server's own DNS, while the client may have got a different address. For a site with one stable address this works; for domains behind a CDN it is safer to list their networks. Masks like `*.com` do not work: the cascade splits traffic by address, not by domain. A name that does not resolve is skipped with a `WARN: EXTRA_RU_NETS: did not add ...` warning (or `EXTRA_FOREIGN_NETS`), and the run ends with an `OK WITH A CAVEAT` line.
 
 ```bash
 chmod +x /root/awg/awg-routing.sh
