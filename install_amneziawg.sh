@@ -8,8 +8,8 @@ fi
 # ==============================================================================
 # Скрипт для установки и настройки AmneziaWG 3.x (3.1 по умолчанию; 2.0 по флагу, а также на ядрах старее 6.7 и на 32-битном ARM) на Ubuntu/Debian серверах
 # Автор: @bivlked
-# Версия: 6.7.0
-# Дата: 2026-12-06
+# Версия: 6.8.0
+# Дата: 2026-12-08
 # Репозиторий: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
@@ -39,7 +39,7 @@ _awg_ensure_sbin_path() {
 }
 _awg_ensure_sbin_path
 
-SCRIPT_VERSION="6.7.0"
+SCRIPT_VERSION="6.8.0"
 AWG_DIR="/root/awg"
 CONFIG_FILE="$AWG_DIR/awgsetup_cfg.init"
 STATE_FILE="$AWG_DIR/setup_state"
@@ -64,13 +64,21 @@ COMMON_SCRIPT_URL="https://raw.githubusercontent.com/bivlked/amneziawg-installer
 COMMON_SCRIPT_PATH="$AWG_DIR/awg_common.sh"
 MANAGE_SCRIPT_URL="https://raw.githubusercontent.com/bivlked/amneziawg-installer/${AWG_BRANCH}/manage_amneziawg.sh"
 MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
+# Рабочая папка по умолчанию, указатель нестандартной (--conf-dir) и общая
+# блокировка установщика (#268). _AWG_FS_ROOT пуст; тесты подставляют песочницу.
+_AWG_DEFAULT_DIR="$AWG_DIR"
+AWG_DIR_POINTER="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}"
+AWG_GLOBAL_LOCK="/run/amneziawg-installer.lock"
+_AWG_FS_ROOT=""
+_AWG_DIR_CUSTOM=0
+CLI_CONF_DIR=""; CLI_CONF_DIR_SET=0
 
 # SHA256 checksums скачиваемых скриптов. Обновляются при каждом релизе.
 # Проверяются в step5_download_scripts() после curl.
 # Если AWG_BRANCH переопределён (не v$SCRIPT_VERSION), проверка пропускается.
 # Формат: sha256sum output (hex, 64 chars).
-COMMON_SCRIPT_SHA256="c42e913f5d7c8f330a03bceaec58aec213fca9ee02acb33ab00733f615b4610f"
-MANAGE_SCRIPT_SHA256="72d88097509c2a1cc3a8a51da4d75f9e4129f2ae6f9aba2316fd69b5268fc4aa"
+COMMON_SCRIPT_SHA256="92cbacdec0fe78dc960be4c47236566886de2fc102a8748e9687c967ec81fcbe"
+MANAGE_SCRIPT_SHA256="ad0d49455d83e5a98fea1e13a1c99ee4ed145caf744f235641bebc66ab902fc1"
 
 # Пин модуля для ядер старее 6.7 без готового пакета (H0, 31 jul 2026). Модуль
 # из PPA там не используется (см. _kernel_supports_awg3): модуль собирается из
@@ -340,6 +348,7 @@ while [[ $# -gt 0 ]]; do
         --no-prebuilt)   NO_PREBUILT=1; CLI_NO_PREBUILT=1 ;;
         --client-ipv6-direct) CLI_CLIENT_IPV6_DIRECT=1 ;;
         --clients-subdir) CLI_CLIENTS_SUBDIR=1 ;;
+        --conf-dir=*)    CLI_CONF_DIR="${1#*=}"; CLI_CONF_DIR_SET=1 ;;
         --keep-packages) KEEP_PACKAGES=1; CLI_KEEP_PACKAGES=1 ;;
         --force|-f)      FORCE_REINSTALL=1 ;;
         --repair-module) REPAIR_MODULE=1 ;;
@@ -360,8 +369,8 @@ done
 if [[ "$REPAIR_MODULE" -eq 1 ]]; then
     for _a in "${_AWG_ARGV[@]}"; do
         case "$_a" in
-            --repair-module|--verbose|-v|--no-color) ;;
-            *) printf '%s\n' "--repair-module не сочетается с $_a: запустите его отдельно (допустимы только --verbose и --no-color)." >&2
+            --repair-module|--verbose|-v|--no-color|--conf-dir=*) ;;
+            *) printf '%s\n' "--repair-module не сочетается с $_a: запустите его отдельно (допустимы только --verbose, --no-color и --conf-dir)." >&2
                exit 2 ;;
         esac
     done
@@ -371,12 +380,245 @@ fi
 if [[ "$IPOPTS_GUARD" -eq 1 ]]; then
     for _a in "${_AWG_ARGV[@]}"; do
         case "$_a" in
-            --ipopts-guard|--verbose|-v|--no-color) ;;
-            *) printf '%s\n' "--ipopts-guard не сочетается с $_a: запустите его отдельно (допустимы только --verbose и --no-color)." >&2
+            --ipopts-guard|--verbose|-v|--no-color|--conf-dir=*) ;;
+            *) printf '%s\n' "--ipopts-guard не сочетается с $_a: запустите его отдельно (допустимы только --verbose, --no-color и --conf-dir)." >&2
                exit 2 ;;
         esac
     done
     unset _a
+fi
+
+# --- Рабочая папка: --conf-dir и указатель (issue #268) ---
+# Папка по умолчанию /root/awg. Другую задаёт --conf-dir; её путь установщик
+# записывает в указатель AWG_DIR_POINTER, и повторный запуск после
+# перезагрузки, --uninstall, manage и awg_common.sh находят папку без флага.
+
+# Путь годится в строку cron, в sed s|...| и в юнит systemd: абсолютный,
+# только латиница, цифры и . _ - /, без // и без компонентов . и ..; конечный /
+# снимает вызывающий. Функция одна и та же во всех шести скриптах.
+_awg_dir_syntax_ok() {
+    local p="${1-}"
+    [[ "$p" =~ ^/[A-Za-z0-9._/-]+$ ]] || return 1
+    [[ "$p" != *//* && "$p" != */ ]] || return 1
+    [[ "/$p/" != */./* && "/$p/" != */../* ]] || return 1
+    return 0
+}
+
+# Указатель рабочей папки нестандартной установки: обычный файл владельца
+# процесса, без записи группы и других, ровно одна строка с путём к
+# существующей папке (не символической ссылке). Значение не исполняется.
+# Нет файла - пустой stdout и код 0; испорчен - код 1 и причина в stdout.
+# Функция одна и та же во всех шести скриптах.
+_awg_dir_read_pointer() {
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" own="" mode="" line=""
+    local -a lines=()
+    [[ -e "$f" || -L "$f" ]] || return 0
+    if [[ -L "$f" || ! -f "$f" ]]; then printf 'not a regular file'; return 1; fi
+    read -r own mode < <(stat -c '%u %a' -- "$f" 2>/dev/null) || true
+    if [[ "$own" != "$EUID" ]]; then printf 'owner is not uid %s' "$EUID"; return 1; fi
+    if [[ ! "$mode" =~ ^[0-7]+$ ]] || (( 8#$mode & 8#022 )); then printf 'writable by group or others'; return 1; fi
+    if ! mapfile -t lines < "$f"; then printf 'unreadable'; return 1; fi
+    if (( ${#lines[@]} != 1 )); then printf 'not exactly one line'; return 1; fi
+    line="${lines[0]}"
+    [[ "$line" == / ]] || line="${line%/}"
+    if ! _awg_dir_syntax_ok "$line"; then printf 'bad path'; return 1; fi
+    if [[ -L "$line" || ! -d "$line" ]]; then printf 'no directory %s' "$line"; return 1; fi
+    printf '%s\n' "$line"
+}
+
+# Установка в папке есть (настройки или шаг установки).
+_awg_dir_has_install() {
+    [[ -e "$1/awgsetup_cfg.init" || -e "$1/setup_state" ]]
+}
+
+# Папку начинал этот установщик: в ней установка или его метка.
+_awg_dir_owned() {
+    _awg_dir_has_install "$1" || [[ -e "$1/.awg-installer" ]]
+}
+
+# Годится ли новая папка для --conf-dir. 0 - да; 1 - нет, причина в stdout.
+# Файловая система смотрится через префикс _AWG_FS_ROOT (пуст; тесты
+# подставляют песочницу), владелец сверяется с EUID (на сервере это root).
+_awg_dir_check_new() {
+    local p="$1" q="" c real own mode last="" opts=""
+    local -a parts=()
+    if ! _awg_dir_syntax_ok "$p"; then
+        printf 'нужен абсолютный путь из латинских букв, цифр и знаков . _ - /'
+        return 1
+    fi
+    if [[ "${p#/}" != */* ]]; then
+        printf 'папка верхнего уровня %s не годится, нужна вложенная, например /opt/awg' "$p"
+        return 1
+    fi
+    case "$p/" in
+        /proc/*|/sys/*|/dev/*|/run/*|/tmp/*|/var/tmp/*|/boot/*|/etc/amnezia/*)
+            printf '%s - системная или временная папка' "$p"
+            return 1 ;;
+    esac
+    IFS=/ read -ra parts <<< "${p#/}"
+    for c in "${parts[@]}"; do
+        q+="/$c"
+        real="${_AWG_FS_ROOT}$q"
+        if [[ -L "$real" ]]; then
+            printf '%s - символическая ссылка, укажите настоящий путь' "$q"
+            return 1
+        fi
+        [[ -e "$real" ]] || break
+        if [[ ! -d "$real" ]]; then
+            printf '%s - не папка' "$q"
+            return 1
+        fi
+        last="$real"
+        own=""; mode=""
+        read -r own mode < <(stat -c '%u %a' -- "$real" 2>/dev/null) || true
+        if [[ "$own" != "$EUID" ]]; then
+            printf 'владелец %s не root' "$q"
+            return 1
+        fi
+        if [[ ! "$mode" =~ ^[0-7]+$ ]] || (( 8#$mode & 8#022 )); then
+            printf 'в %s могут писать группа или другие пользователи, и папку с ключами внутри можно подменить' "$q"
+            return 1
+        fi
+    done
+    if [[ -d "${_AWG_FS_ROOT}$p" && -n "$(ls -A "${_AWG_FS_ROOT}$p" 2>/dev/null)" ]] \
+        && ! _awg_dir_owned "${_AWG_FS_ROOT}$p"; then
+        printf 'в %s уже лежат чужие файлы, нужна пустая или новая папка' "$p"
+        return 1
+    fi
+    if ! opts=$(findmnt -n -o OPTIONS -T "${last:-${_AWG_FS_ROOT}/}" 2>/dev/null); then
+        printf 'не удалось узнать параметры раздела %s (findmnt), noexec не проверен' "$p"
+        return 1
+    fi
+    if [[ ",$opts," == *,noexec,* ]]; then
+        printf '%s на разделе с noexec, а systemd запускает оттуда помощник block-ru' "$p"
+        return 1
+    fi
+    return 0
+}
+
+# Выбирает рабочую папку: --conf-dir, иначе указатель, иначе /root/awg.
+# Ставит AWG_DIR и _AWG_DIR_CUSTOM (1 - не папка по умолчанию). Ошибка - код 1
+# и сообщение в stderr; лог ещё не открыт, его папка пока не выбрана.
+_awg_dir_resolve() {
+    local ptr="" d why f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}"
+    _AWG_DIR_CUSTOM=0
+    if ! ptr=$(_awg_dir_read_pointer); then
+        printf 'Файл %s, где записана рабочая папка установки, испорчен (%s). Исправьте его (одна строка с путём к папке) или удалите, если установки там нет.\n' "$f" "$ptr" >&2
+        return 1
+    fi
+    if [[ "${CLI_CONF_DIR_SET:-0}" -eq 1 ]]; then
+        d="${CLI_CONF_DIR-}"
+        [[ "$d" == / ]] || d="${d%/}"
+        if ! _awg_dir_syntax_ok "$d"; then
+            printf -- '--conf-dir=%s: нужен абсолютный путь из латинских букв, цифр и знаков . _ - /, например --conf-dir=/opt/awg\n' "${CLI_CONF_DIR-}" >&2
+            return 1
+        fi
+        if [[ -n "$ptr" && "$d" != "$ptr" ]]; then
+            printf 'Установка на этом сервере уже в %s (записано в %s). Запускайте без --conf-dir.\n' "$ptr" "$f" >&2
+            return 1
+        fi
+        if [[ -z "$ptr" && "$d" != "$_AWG_DEFAULT_DIR" ]]; then
+            if _awg_dir_has_install "$_AWG_DEFAULT_DIR"; then
+                printf 'На сервере уже есть установка в %s. В другую папку можно ставить только после её удаления (sudo bash %s --uninstall).\n' "$_AWG_DEFAULT_DIR" "$0" >&2
+                return 1
+            fi
+            if [[ "${UNINSTALL:-0}" -eq 1 ]]; then
+                if ! _awg_dir_owned "$d"; then
+                    printf 'В %s нет установки AmneziaWG, удалять нечего.\n' "$d" >&2
+                    return 1
+                fi
+            elif ! why=$(_awg_dir_check_new "$d"); then
+                printf -- '--conf-dir=%s не подходит: %s.\n' "$d" "$why" >&2
+                return 1
+            fi
+        fi
+        AWG_DIR="$d"
+    else
+        AWG_DIR="${ptr:-$_AWG_DEFAULT_DIR}"
+    fi
+    [[ "$AWG_DIR" == "$_AWG_DEFAULT_DIR" ]] || _AWG_DIR_CUSTOM=1
+    return 0
+}
+
+# Пути внутри рабочей папки (тот же список, что в присваиваниях наверху).
+_awg_dir_paths() {
+    CONFIG_FILE="$AWG_DIR/awgsetup_cfg.init"
+    STATE_FILE="$AWG_DIR/setup_state"
+    BOOT_CRITICAL_SNAPSHOT_FILE="$AWG_DIR/boot-critical.pkgs"
+    LOG_FILE="$AWG_DIR/install_amneziawg.log"
+    KEYS_DIR="$AWG_DIR/keys"
+    COMMON_SCRIPT_PATH="$AWG_DIR/awg_common.sh"
+    MANAGE_SCRIPT_PATH="$AWG_DIR/manage_amneziawg.sh"
+}
+
+# Общая блокировка на весь запуск, для любой папки: две установки на одном
+# сервере (в /root/awg и в нестандартную папку) не идут одновременно. Под ней
+# повторная проверка указателя; для нестандартной папки ещё метка в папке,
+# проверка /root/awg и запись указателя.
+_awg_dir_claim() {
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" ptr="" tmp=""
+    exec 8>"$AWG_GLOBAL_LOCK" || die "Не могу открыть $AWG_GLOBAL_LOCK"
+    flock -n 8 || die "Другой экземпляр установщика уже работает (блокировка $AWG_GLOBAL_LOCK). Дождитесь его завершения."
+    ptr=$(_awg_dir_read_pointer) || die "Файл $f испорчен ($ptr)."
+    if [[ "${_AWG_DIR_CUSTOM:-0}" -ne 1 ]]; then
+        [[ -z "$ptr" ]] || die "Установка на этом сервере уже в $ptr (записано в $f), вторая в $AWG_DIR не ставится."
+        return 0
+    fi
+    : >> "$AWG_DIR/.awg-installer" || die "Не удалось записать метку $AWG_DIR/.awg-installer"
+    if [[ -n "$ptr" ]]; then
+        [[ "$ptr" == "$AWG_DIR" ]] || die "Установка на этом сервере уже в $ptr (записано в $f), вторая в $AWG_DIR не ставится."
+        return 0
+    fi
+    if _awg_dir_has_install "$_AWG_DEFAULT_DIR"; then
+        die "На сервере уже есть установка в $_AWG_DEFAULT_DIR, вторая в $AWG_DIR не ставится."
+    fi
+    tmp=$(mktemp "${f}.XXXXXX") || die "Не удалось создать временный файл рядом с $f"
+    if ! { printf '%s\n' "$AWG_DIR" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$f"; }; then
+        rm -f "$tmp"
+        die "Не удалось записать $f: без него повторный запуск после перезагрузки и manage не найдут $AWG_DIR."
+    fi
+    log "Рабочая папка $AWG_DIR записана в $f."
+}
+
+# Удаление рабочей папки при --uninstall. Если внутри что-то смонтировано или
+# список монтирований не получен, не удаляем ничего (rm -rf стёр бы
+# смонтированное). Если сама папка - точка монтирования, очищаем её
+# содержимое. Указатель снимаем, только когда папки нет или она пуста.
+# После удаления log не зовём: log_msg создал бы папку лога заново.
+_awg_dir_remove() {
+    local f="${AWG_DIR_POINTER:-/etc/amneziawg-installer.dir}" inner="" gone=0 mt=""
+    if ! mt=$(findmnt -rn -o TARGET 2>/dev/null); then
+        log_error "Не удалось получить список точек монтирования (findmnt). Папку $AWG_DIR не удаляю: внутри может быть смонтированное. Проверьте findmnt и повторите: sudo bash $0 --uninstall"
+        return 1
+    fi
+    inner=$(awk -v d="$AWG_DIR/" 'index($0, d) == 1' <<< "$mt")
+    if [[ -n "$inner" ]]; then
+        log_error "Внутри $AWG_DIR смонтировано: ${inner//$'\n'/, }. Папку не удаляю, чтобы не стереть смонтированное. Отмонтируйте и повторите: sudo bash $0 --uninstall"
+        return 1
+    fi
+    if mountpoint -q "$AWG_DIR" 2>/dev/null; then
+        find "$AWG_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf --one-file-system {} + 2>/dev/null
+        [[ -z "$(ls -A "$AWG_DIR" 2>/dev/null)" ]] && gone=1
+    else
+        rm -rf --one-file-system "$AWG_DIR" 2>/dev/null
+        [[ -e "$AWG_DIR" || -L "$AWG_DIR" ]] || gone=1
+    fi
+    if (( ! gone )); then
+        log_error "Папка $AWG_DIR удалена не полностью. Устраните причину и повторите: sudo bash $0 --uninstall (или удалите остаток сами: rm -rf $AWG_DIR)"
+        return 1
+    fi
+    if [[ "${_AWG_DIR_CUSTOM:-0}" -eq 1 ]] && ! rm -f "$f"; then
+        printf '%s\n' "Не удалось удалить $f: удалите его сами (rm -f $f)." >&2
+        return 1
+    fi
+    return 0
+}
+
+# Рабочая папка (#268): --conf-dir, иначе указатель нестандартной установки,
+# иначе /root/awg. До любой диспетчеризации: лог, состояние и настройки лежат в ней.
+if [[ "$HELP" -ne 1 ]]; then
+    _awg_dir_resolve || exit 1
+    _awg_dir_paths
 fi
 
 # _awg_i1_cli_check <значение> : годится ли значение --i1 (issue #196).
@@ -495,10 +737,35 @@ log_msg() {
 }
 
 log()       { log_msg "INFO" "$1"; }
-log_warn()  { log_msg "WARN" "$1"; }
+log_warn()  { log_msg "WARN" "$1"; if [[ "${_AWG_TODO:-0}" == 1 ]]; then _awg_todo_add "$1"; fi; }
 log_error() { log_msg "ERROR" "$1"; }
 log_debug() { if [[ "$VERBOSE" -eq 1 ]]; then log_msg "DEBUG" "$1"; fi; }
 die()       { log_error "КРИТИЧЕСКАЯ ОШИБКА: $1"; log_error "Установка прервана. Лог: $LOG_FILE"; exit 1; }
+# Действие, которое осталось сделать руками (D#224): такое предупреждение
+# вызывается как `_AWG_TODO=1 log_warn "..."` и, кроме вывода, попадает в блок
+# «Осталось сделать вручную» в конце установки. Список лежит в файле, потому
+# что установка идёт в трёх процессах через две перезагрузки. Файл задаёт только
+# основной ход установки (initialize_setup); --uninstall, --repair-module и
+# --ipopts-guard его не трогают, а manage свою метку просто не читает.
+# Для перевыпуска метка - `_AWG_TODO=${_AWG_HAS_CLIENTS:-0}`: он нужен, только если
+# клиенты уже выданы, а при продолжении новой установки после перезагрузки файл
+# настроек уже есть, клиентов же ещё нет.
+_awg_todo_add() {
+    [[ -n "${AWG_TODO_FILE:-}" ]] || return 0
+    printf '%s\n' "$1" >> "$AWG_TODO_FILE" 2>/dev/null || true
+}
+# Печатает накопленный список одним блоком, без повторов (шаг 0 идёт в каждом
+# процессе установки и повторяет свои предупреждения).
+_awg_todo_report() {
+    [[ -n "${AWG_TODO_FILE:-}" && -s "$AWG_TODO_FILE" ]] || return 0
+    local n=0 line
+    log_warn "ОСТАЛОСЬ СДЕЛАТЬ ВРУЧНУЮ (подробности - в предупреждениях выше и в $LOG_FILE):"
+    while IFS= read -r line; do
+        n=$((n + 1))
+        log_warn "  $n. $line"
+    done < <(awk 'NF && !seen[$0]++' "$AWG_TODO_FILE")
+    log " "
+}
 
 # CVE-2026-109518 (apt, 4 nov 2026): атакующий на HTTP-пути между apt и
 # зеркалом может поставить неподписанный пакет с правами root, но только когда
@@ -739,11 +1006,11 @@ show_help() {
   --diagnostic          Создать диагностический отчет и выйти
   --repair-module       Починить модуль ядра на уже установленном сервере (ядро
                         7.0.0-38 и новее, недонастроенные пакеты после apt);
-                        сочетается только с --verbose и --no-color
+                        сочетается только с --verbose, --no-color и --conf-dir
   --ipopts-guard        Защита от CVE-2026-98432 на уже установленном сервере:
                         правило, отбрасывающее TCP-пакеты с IP-опциями, и юнит,
                         который ставит его при загрузке. VPN не трогает;
-                        сочетается только с --verbose и --no-color
+                        сочетается только с --verbose, --no-color и --conf-dir
   -v, --verbose         Расширенный вывод для отладки (включая DEBUG)
   --no-color            Отключить цветной вывод в терминале
   --port=НОМЕР          Установить UDP порт (1-65535) неинтерактивно
@@ -769,6 +1036,10 @@ show_help() {
                         (по умолчанию 'AWG Server'; без кавычек и управляющих символов)
   --clients-subdir      Файлы клиентов (.conf, .png, .vpnuri) в /root/awg/clients,
                         а не прямо в /root/awg. Только для новой установки
+  --conf-dir=ПУТЬ       Рабочая папка вместо /root/awg (например /opt/awg): настройки,
+                        ключи, клиенты, скрипты и логи. Только для новой установки.
+                        Путь запоминается в /etc/amneziawg-installer.dir, поэтому
+                        повторный запуск, --uninstall и manage находят папку сами
   --mobile              Мобильный сетап одним флагом: --preset=mobile + порт 443/udp
                         (мобильные операторы часто глушат нестандартные UDP-порты).
                         Явный --port=N выигрывает над портом 443
@@ -4350,7 +4621,7 @@ configure_client_ipv6_direct() {
     esac
     log_warn "CLIENT_IPV6_DIRECT=1: IPv6 устройств клиентов пойдёт мимо VPN, напрямую через провайдера. Сайты, открытые по IPv6, увидят настоящий адрес устройства, а ресурс, заблокированный у провайдера и доступный по IPv6, останется заблокированным."
     if [[ "${config_exists:-0}" -eq 1 ]]; then
-        log_warn "Выданным клиентам IPv6-маршрут снимет обычный перевыпуск: sudo bash $MANAGE_SCRIPT_PATH regen, затем профили нужно импортировать заново."
+        _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "Выданным клиентам IPv6-маршрут снимет обычный перевыпуск: sudo bash $MANAGE_SCRIPT_PATH regen, затем профили нужно импортировать заново."
     fi
 }
 
@@ -4953,13 +5224,13 @@ remove_image_reject_above_ufw() {
             done <<< "$rules"
             [[ "$reject_pos" -gt 0 && "$reject_pos" -lt "$ufw_pos" ]] || break
             if ! grep -qE "^-A $chain -j REJECT --reject-with icmp-host-prohibited[[:space:]]*\$" "$saved" 2>/dev/null; then
-                log_warn "REJECT выше UFW в $chain блокирует трафик VPN. Его нет в $saved, это может быть ваше собственное правило, и установщик его не трогает. Если вы его не ставили, удалите: iptables -D $chain -j REJECT --reject-with icmp-host-prohibited"
+                _AWG_TODO=1 log_warn "REJECT выше UFW в $chain блокирует трафик VPN. Его нет в $saved, это может быть ваше собственное правило, и установщик его не трогает. Если вы его не ставили, удалите: iptables -D $chain -j REJECT --reject-with icmp-host-prohibited"
                 break
             fi
             if iptables -w 5 -D "$chain" -j REJECT --reject-with icmp-host-prohibited 2>/dev/null; then
                 log "Удалено правило образа выше UFW: -A $chain -j REJECT --reject-with icmp-host-prohibited (его ставят образы Oracle Cloud; оно блокировало бы трафик VPN до следующей перезагрузки)."
             else
-                log_warn "Не удалось удалить правило образа выше UFW в $chain. Трафик VPN может блокироваться до перезагрузки. Удалите вручную: iptables -D $chain -j REJECT --reject-with icmp-host-prohibited"
+                _AWG_TODO=1 log_warn "Не удалось удалить правило образа выше UFW в $chain. Трафик VPN может блокироваться до перезагрузки. Удалите вручную: iptables -D $chain -j REJECT --reject-with icmp-host-prohibited"
                 break
             fi
         done
@@ -5039,7 +5310,7 @@ setup_improved_firewall() {
         fi
         if ! [[ "$confirm_ufw" =~ ^[[:space:]]*[Yy]([Ee][Ss])?[[:space:]]*$ ]]; then
             log_warn "UFW настроен, но не активирован по вашему выбору."
-            log_warn "Сервер работает БЕЗ фаервола. Включить позже: sudo ufw enable"
+            _AWG_TODO=1 log_warn "Сервер работает БЕЗ фаервола. Включить позже: sudo ufw enable"
             return 0
         fi
         if ! ufw --force enable; then die "Ошибка включения UFW."; fi
@@ -5130,7 +5401,7 @@ setup_fail2ban() {
     # пользователь отказался включать UFW, баны добавляются в неактивный
     # набор правил и фактически не работают (fail2ban при этом "зелёный").
     if ufw status 2>/dev/null | grep -q inactive; then
-        log_warn "UFW не активен: fail2ban-баны (banaction=ufw) не действуют, пока UFW выключен. Включить: sudo ufw enable"
+        _AWG_TODO=1 log_warn "UFW не активен: fail2ban-баны (banaction=ufw) не действуют, пока UFW выключен. Включить: sudo ufw enable"
     fi
 
     # Debian: journald вместо rsyslog, нужен python3-systemd
@@ -5870,10 +6141,12 @@ step_uninstall() {
     log "Удаление cron и скриптов..."
     _uninstall_block_ru
     rm -f /etc/cron.d/awg-expiry 2>/dev/null
-    log "=== ДЕИНСТАЛЛЯЦИЯ ЗАВЕРШЕНА ==="
-    # Копируем лог и удаляем рабочую директорию
+    log "Удаление рабочей папки $AWG_DIR..."
+    # Копия лога снимается до удаления папки; последняя строка после удаления
+    # пишется в копию и на экран, а не через log: log_msg создал бы папку лога снова.
     cp "$LOG_FILE" "$HOME/awg_uninstall.log" 2>/dev/null || true
-    rm -rf "$AWG_DIR" 2>/dev/null || true
+    _awg_dir_remove || exit 1
+    printf '%s\n' "[$(date +'%F %T')] INFO: === ДЕИНСТАЛЛЯЦИЯ ЗАВЕРШЕНА ===" | tee -a "$HOME/awg_uninstall.log" 2>/dev/null || true
     exit 0
 }
 
@@ -6188,6 +6461,10 @@ initialize_setup() {
 
     mkdir -p "$AWG_DIR" || die "Ошибка создания $AWG_DIR"
     chown root:root "$AWG_DIR"
+    # Закрыть папку сразу, до записи туда чего-либо: шаг 6 ставит 700 позже,
+    # а до него идут перезагрузки.
+    chmod 700 "$AWG_DIR" || die "Не удалось закрыть $AWG_DIR (chmod 700)"
+    _awg_dir_claim
 
     # Process-wide lock: предотвращает запуск двух экземпляров install_amneziawg.sh
     # одновременно. Без него два concurrent запуска могли бы прочитать одинаковый
@@ -6207,6 +6484,14 @@ initialize_setup() {
     log "### ШАГ 0: Инициализация и проверка параметров ###"
     cd "$AWG_DIR" || die "Ошибка перехода в $AWG_DIR"
     log "Рабочая директория: $AWG_DIR"
+    # Список ручных действий: новый запуск начинает его заново, продолжение
+    # после перезагрузки дописывает.
+    AWG_TODO_FILE="$AWG_DIR/.pending-actions"
+    [[ -f "$STATE_FILE" ]] || rm -f "$AWG_TODO_FILE"
+    _AWG_HAS_CLIENTS=0
+    if [[ -f "$SERVER_CONF_FILE" ]] && grep -q '^\[Peer\]' "$SERVER_CONF_FILE" 2>/dev/null; then
+        _AWG_HAS_CLIENTS=1
+    fi
     log "Лог файл: $LOG_FILE"
 
     check_os_version
@@ -6553,7 +6838,7 @@ initialize_setup() {
         # профилей ещё нет, и о ней уже сказано своим предупреждением.
         if [[ "$config_exists" -eq 1 && -n "${AWG_Jc:-}" && "${AWG_GEN_SWITCHED:-0}" -ne 1 && "${AWG_AUTO_FALLBACK:-0}" -ne 1 ]]; then
             log_warn "ВНИМАНИЕ: --preset/--jc/--jmin/--jmax при переустановке перегенерируют ВСЕ параметры обфускации (включая H1-H4/S1-S4/I1)."
-            log_warn "Все существующие клиентские конфиги перестанут подключаться - перевыпустите их после установки: sudo bash $MANAGE_SCRIPT_PATH regen"
+            _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "Все существующие клиентские конфиги перестанут подключаться - перевыпустите их после установки: sudo bash $MANAGE_SCRIPT_PATH regen"
         fi
         if [[ "${AWG_GEN_SWITCHED:-0}" -eq 1 ]]; then
             _awg_switch_params
@@ -6582,7 +6867,7 @@ initialize_setup() {
     # прежний, их надо перевыпустить.
     if [[ -n "${AWG_I1_PIN:-}" ]]; then
         if [[ "${CLI_I1_SET:-0}" -eq 1 && "$config_exists" -eq 1 && "${AWG_GEN_SWITCHED:-0}" -ne 1 && "${AWG_AUTO_FALLBACK:-0}" -ne 1 ]]; then
-            log_warn "I1 будет заменён значением из --i1. У существующих клиентов прежний I1 - перевыпустите их после установки и переимпортируйте на устройствах: sudo bash $MANAGE_SCRIPT_PATH regen"
+            _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "I1 будет заменён значением из --i1. У существующих клиентов прежний I1 - перевыпустите их после установки и переимпортируйте на устройствах: sudo bash $MANAGE_SCRIPT_PATH regen"
         fi
         AWG_I1="$AWG_I1_PIN"
     fi
@@ -6600,7 +6885,7 @@ initialize_setup() {
     if [[ "${NO_CPS:-0}" -eq 1 ]]; then
         # При смене поколения клиентов ещё нет, перевыпускать некого.
         if [[ -n "${AWG_I1:-}" && "$config_exists" -eq 1 && "${AWG_GEN_SWITCHED:-0}" -ne 1 && "${AWG_AUTO_FALLBACK:-0}" -ne 1 ]]; then
-            log_warn "ВНИМАНИЕ: --no-cps убирает параметр I1 (CPS). Существующие клиентские конфиги с I1 перестанут подключаться - перевыпустите их: sudo bash $MANAGE_SCRIPT_PATH regen"
+            _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "ВНИМАНИЕ: --no-cps убирает параметр I1 (CPS). Существующие клиентские конфиги с I1 перестанут подключаться - перевыпустите их: sudo bash $MANAGE_SCRIPT_PATH regen"
         fi
         AWG_I1=''
         log "CPS (I1) отключён (--no-cps / сохранённый NO_CPS=1): десктопный AmneziaVPN на macOS не поддерживает CPS."
@@ -6654,7 +6939,7 @@ initialize_setup() {
        && { [[ "$CLI_ROUTING_MODE" != "default" ]] \
             || [[ "$_cfg_allowed_ips_mode" != "$ALLOWED_IPS_MODE" ]]; }; then
         log_warn "Режим маршрутизации изменён. Существующие клиентские конфиги сохраняют старые AllowedIPs."
-        log_warn "Применить новый режим ко всем клиентам: sudo bash $MANAGE_SCRIPT_PATH regen --reset-routes"
+        _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "Применить новый режим ко всем клиентам: sudo bash $MANAGE_SCRIPT_PATH regen --reset-routes"
     fi
     # Смена изоляции - та же операция над клиентскими конфигами, что и смена
     # режима маршрутизации: новые клиенты получат новый список, существующие -
@@ -6662,20 +6947,20 @@ initialize_setup() {
     if [[ "$config_exists" -eq 1 \
           && "$_cfg_client_isolation" != "$CLIENT_ISOLATION" ]]; then
         log_warn "Режим изоляции клиентов изменён. Существующие клиентские конфиги сохраняют старые AllowedIPs."
-        log_warn "Применить новый режим ко всем клиентам: sudo bash $MANAGE_SCRIPT_PATH regen --reset-routes"
+        _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "Применить новый режим ко всем клиентам: sudo bash $MANAGE_SCRIPT_PATH regen --reset-routes"
     fi
     # Смена порта: шаг 6 пропускает уже существующих клиентов, их Endpoint
     # остаётся со старым портом и они молча перестают подключаться. Подсказываем
     # явный перевыпуск - по аналогии с предупреждением о смене режима (#170).
     if [[ "$config_exists" -eq 1 && -n "$PREV_AWG_PORT" ]]; then
         log_warn "Порт изменён (${PREV_AWG_PORT} -> ${AWG_PORT}). Существующие клиентские конфиги сохраняют старый порт в Endpoint и потеряют связь."
-        log_warn "Перевыпустить всех клиентов: sudo bash $MANAGE_SCRIPT_PATH regen"
+        _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "Перевыпустить всех клиентов: sudo bash $MANAGE_SCRIPT_PATH regen"
     fi
     # Смена имени сервера (D#180): влияет только на vpn:// URI, существующие
     # .vpnuri сохраняют старое имя до перевыпуска.
     if [[ "$config_exists" -eq 1 && "$_cfg_server_name" != "$AWG_SERVER_NAME" ]]; then
         log_warn "Имя сервера изменено ('${_cfg_server_name}' -> '${AWG_SERVER_NAME}'). Существующие vpn:// ссылки сохраняют старое имя."
-        log_warn "Перевыпустить с новым именем: sudo bash $MANAGE_SCRIPT_PATH regen"
+        _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "Перевыпустить с новым именем: sudo bash $MANAGE_SCRIPT_PATH regen"
     fi
 
     # Загрузка состояния
@@ -6920,7 +7205,7 @@ _awg_rehold_for_prebuilt() {
     out=$(apt-mark hold amneziawg-dkms amneziawg 2>&1) || true
     if ! _awg_pkg_held amneziawg-dkms; then
         _awg_hold_refusal_log "$out"
-        log_warn "Не удалось вернуть hold на amneziawg-dkms. Верните вручную: sudo apt-mark hold amneziawg-dkms amneziawg. До этого не ставьте пакеты amneziawg вручную: рядом с готовым модулем мог бы встать второй."
+        _AWG_TODO=1 log_warn "Не удалось вернуть hold на amneziawg-dkms. Верните вручную: sudo apt-mark hold amneziawg-dkms amneziawg. До этого не ставьте пакеты amneziawg вручную: рядом с готовым модулем мог бы встать второй."
     fi
 }
 
@@ -7908,7 +8193,7 @@ PPASRC
         log_warn "Не удалось установить $meta — пробуем следующий вариант."
     done
     if [[ ${#meta_candidates[@]} -gt 0 && $meta_installed -eq 0 ]]; then
-        log_warn "Ни один meta-пакет kernel-headers не установлен - auto-rebuild при kernel upgrade может не работать. Частая причина - разовый сбой сети (apt в установщике не повторяет скачивание). После установки поставьте его вручную: apt-get install ${meta_candidates[0]}"
+        _AWG_TODO=1 log_warn "Ни один meta-пакет kernel-headers не установлен - auto-rebuild при kernel upgrade может не работать. Частая причина - разовый сбой сети (apt в установщике не повторяет скачивание). После установки поставьте его вручную: apt-get install ${meta_candidates[0]}"
     fi
 
     _awg_deploy_ensure_units || true
@@ -9415,7 +9700,7 @@ AWG_IPOPTS_UNIT_EOF
             systemctl reset-failed amneziawg-ipopts-guard.service >/dev/null 2>&1 || true
             log_warn "Защита от CVE-2026-98432: правило не встало (amneziawg-ipopts-guard status), юнит выключен. Причина: journalctl -u amneziawg-ipopts-guard.service"
         else
-            log_warn "Защита от CVE-2026-98432: правило не встало, а выключить юнит не удалось: sudo systemctl disable amneziawg-ipopts-guard.service. Причина: journalctl -u amneziawg-ipopts-guard.service"
+            _AWG_TODO=1 log_warn "Защита от CVE-2026-98432: правило не встало, а выключить юнит не удалось: sudo systemctl disable amneziawg-ipopts-guard.service. Причина: journalctl -u amneziawg-ipopts-guard.service"
         fi
         return 1
     elif [[ "$_st" -ne 0 ]]; then
@@ -9676,11 +9961,11 @@ step4_setup_firewall() {
         setup_improved_firewall || die "Ошибка настройки UFW."
         # Защита от CVE-2026-98432 установку не останавливает: VPN работает и
         # без неё, а поставить её позже можно отдельно.
-        _awg_deploy_ipopts_guard || log_warn "Установка продолжается без защиты от CVE-2026-98432. Поставить её позже: sudo bash $0 --ipopts-guard"
+        _awg_deploy_ipopts_guard || _AWG_TODO=1 log_warn "Установка продолжается без защиты от CVE-2026-98432. Поставить её позже: sudo bash $0 --ipopts-guard"
         log "Шаг 4 завершен."
     else
         log "### ШАГ 4: Пропуск настройки UFW (--no-tweaks) ###"
-        log_warn "С --no-tweaks защита от CVE-2026-98432 (правило против TCP-пакетов с IP-опциями) не ставится. Поставить её отдельно: sudo bash $0 --ipopts-guard"
+        _AWG_TODO=1 log_warn "С --no-tweaks защита от CVE-2026-98432 (правило против TCP-пакетов с IP-опциями) не ставится. Поставить её отдельно: sudo bash $0 --ipopts-guard"
     fi
     update_state 5
 }
@@ -9994,7 +10279,7 @@ step7_start_service() {
 
     if systemctl is-active --quiet awg-quick@awg0; then
         log "Сервис уже активен — перезапуск для применения конфигурации..."
-        systemctl enable awg-quick@awg0 || log_warn "Не удалось enable awg-quick@awg0 — проверьте автозапуск вручную"
+        systemctl enable awg-quick@awg0 || _AWG_TODO=1 log_warn "Не удалось enable awg-quick@awg0 - проверьте автозапуск вручную"
         systemctl restart awg-quick@awg0 || die "Ошибка restart awg-quick@awg0."
     else
         systemctl enable --now awg-quick@awg0 || die "Ошибка enable --now."
@@ -10104,7 +10389,9 @@ step99_finish() {
     # установку, стал бы стареть. Устаревшее имя (пакет переименован сменой
     # выпуска) останавливало бы следующую установку без внятной причины.
     rm -f "$STATE_FILE" "${STATE_FILE}.lock" "$AWG_DIR/.boot_id_before_step2" \
-          "$BOOT_CRITICAL_SNAPSHOT_FILE" || log_warn "Не удалось удалить $STATE_FILE: пока он на месте, повторный запуск установщика выходит с кодом 1. Удалите его вручную: rm -f $STATE_FILE"
+          "$BOOT_CRITICAL_SNAPSHOT_FILE" || _AWG_TODO=1 log_warn "Не удалось удалить $STATE_FILE: пока он на месте, повторный запуск установщика выходит с кодом 1. Удалите его вручную: rm -f $STATE_FILE"
+    _awg_todo_report
+    rm -f "$AWG_TODO_FILE" 2>/dev/null || true
     log "Установка полностью завершена. Лог: $LOG_FILE"
     log "=============================================================================="
 }

@@ -27,13 +27,13 @@ APT_RE='(DEBIAN_FRONTEND=noninteractive +)?\bapt(-get)?( +-o +[^ ]+| +-[a-zA-Z-]
 DPKG_RE='(DEBIAN_FRONTEND=noninteractive +)?\bdpkg( +-[^ ]+)* +--configure( +-[^ ;|)]+)*'
 
 # code_of <script> : the script without comment lines and without message
-# text: from a message call to the end of its line, and the fix=/note= hint
-# strings.
+# text: from a message call to the end of its line (a warning marked as a manual
+# action, `_AWG_TODO=1 log_warn`, too), and the fix=/note= hint strings.
 code_of() {
     grep -vE '^[[:space:]]*#' "$BATS_TEST_DIRNAME/../$1" | strip_messages
 }
 strip_messages() {
-    sed -E 's/(^[[:space:]]*|[;&|({)][[:space:]]*|[[:space:]](then|else|do)[[:space:]]+)(log|log_warn|log_error|log_debug|log_line|die|printf|echo)( .*|$)/\1/; s/(^|[[:space:];)])(local +)?(fix|note|_dfix)="[^"]*"/\1/g'
+    sed -E 's/(^[[:space:]]*|[;&|({)][[:space:]]*|[[:space:]](then|else|do)[[:space:]]+)(_AWG_TODO=[^ ]* +)?(log|log_warn|log_error|log_debug|log_line|die|printf|echo)( .*|$)/\1/; s/(^|[[:space:];)])(local +)?(fix|note|_dfix)="[^"]*"/\1/g'
 }
 
 @test "conffile: every apt call that installs, upgrades or removes keeps current config files, all six scripts" {
@@ -122,12 +122,15 @@ strip_messages() {
     done
     # message text is cut out, the call before a message on the same line stays
     for s in 'log_warn "run: apt-get install -y x"' 'die "do: sudo apt-get purge -y x"' \
+             '        _AWG_TODO=1 log_warn "run: apt-get install -y x"' \
+             'x || _AWG_TODO=${_AWG_HAS_CLIENTS:-0} log_warn "do: apt-get purge -y x"' \
              '        tools_old) fix="apt-get install --only-upgrade x" ;;' \
              'local _dfix="sudo apt install linux-headers-$rel"' \
              'printf '"'%s'"' "apt-get update && apt-get install x"'; do
         [ -z "$(printf '%s\n' "$s" | strip_messages | grep -oE "$APT_RE")" ] || { echo "message seen as a call: $s"; return 1; }
     done
     [ -n "$(printf '%s\n' 'apt-get purge -y x || log_warn "purge failed"' | strip_messages | grep -oE "$APT_RE")" ]
+    [ -n "$(printf '%s\n' 'apt-get purge -y x || _AWG_TODO=1 log_warn "purge failed"' | strip_messages | grep -oE "$APT_RE")" ]
     # names that only end like a caller or a hint are code, not messages
     for s in 'mkdir -p /var/log && apt-get install -y x' 'prefix="$(apt-get install -y x)"' \
              '_die_upgrade_failed; apt-get install -y x'; do

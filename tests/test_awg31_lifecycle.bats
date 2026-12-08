@@ -654,14 +654,16 @@ _inst_run() {
         -e "s|^SERVER_CONF_FILE=\"/etc/amnezia/amneziawg/awg0.conf\"\$|SERVER_CONF_FILE=\"$SC\"|" \
         -e "s|^SYS_NET_DIR=\"/sys/class/net\"\$|SYS_NET_DIR=\"$TEST_DIR/sysnet\"|" \
         -e "s|^APT_NORETRY_CONF=\"/etc/apt/apt.conf.d/99zz-amneziawg-installer-noretries\"\$|APT_NORETRY_CONF=\"$TEST_DIR/apt-noretry.conf\"|" \
+        -e "s|^AWG_GLOBAL_LOCK=\"/run/amneziawg-installer.lock\"\$|AWG_GLOBAL_LOCK=\"$TEST_DIR/global.lock\"|" \
         -e "s|/etc/amnezia|$TEST_DIR/etc-amnezia|g" \
         -e '/^while (( current_step < 99 )); do$/,$d' "$inst" > "$copy"
     # every substitution must have happened, or the run would touch the host
     # (secure_files in step 6 chmods /etc/amnezia by literal path; the apt
-    # retry ban before the main loop writes into /etc/apt/apt.conf.d)
+    # retry ban before the main loop writes into /etc/apt/apt.conf.d; since
+    # v6.8.0 every install takes the global lock in /run)
     n=$(grep -cxF -e "AWG_DIR=\"$A\"" -e "SERVER_CONF_FILE=\"$SC\"" -e "SYS_NET_DIR=\"$TEST_DIR/sysnet\"" \
-        -e "APT_NORETRY_CONF=\"$TEST_DIR/apt-noretry.conf\"" "$copy")
-    [ "$n" -eq 4 ] || { echo "path substitution failed ($n of 4)" >&2; return 1; }
+        -e "APT_NORETRY_CONF=\"$TEST_DIR/apt-noretry.conf\"" -e "AWG_GLOBAL_LOCK=\"$TEST_DIR/global.lock\"" "$copy")
+    [ "$n" -eq 5 ] || { echo "path substitution failed ($n of 5)" >&2; return 1; }
     if grep -q '/etc/amnezia' "$copy"; then echo "/etc/amnezia left in the copy" >&2; return 1; fi
     if grep -q '^while (( current_step < 99 ))' "$copy"; then echo "main loop not cut" >&2; return 1; fi
     cat >> "$copy" << 'TAIL'
@@ -671,7 +673,7 @@ if [[ -n "${AWG_TEST_STEP3:-}" ]]; then step3_check_module || { echo "STEP3_RC=$
 if [[ -n "${AWG_TEST_STEP6:-}" ]]; then step6_generate_configs || { echo "STEP6_RC=$?"; exit 1; }; echo "STEP6_DONE"; fi
 exit 0
 TAIL
-    run --separate-stderr env AWG_MAIN_NIC=eth0 timeout 120 bash "$copy" "$@"
+    run --separate-stderr env AWG_MAIN_NIC=eth0 AWG_DIR_POINTER="$TEST_DIR/no-pointer" timeout 120 bash "$copy" "$@"
 }
 
 _inst_stubs() {
