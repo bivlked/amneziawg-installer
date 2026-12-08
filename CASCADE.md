@@ -1,6 +1,6 @@
 # Каскад из двух серверов: раздельный выход для российского и зарубежного трафика
 
-[English version](CASCADE.en.md) · [Документация](README.md) · [Каскад на сайте проекта](https://bivlked.github.io/amneziawg-installer/ru/cascade/)
+[English version](CASCADE.en.md) · [Документация](README.md) · [Сайт проекта](https://bivlked.github.io/amneziawg-installer/ru/) · [Каскад на сайте](https://bivlked.github.io/amneziawg-installer/ru/cascade/)
 
 Эта инструкция собирает из двух установок `amneziawg-installer` каскад: клиент подключается к одному серверу, российский трафик уходит в интернет напрямую с этого сервера, а весь остальной - через второй сервер за границей. Так российские сайты открываются с российского IP и без лишнего крюка через заграницу, а зарубежные идут через чистый зарубежный выход.
 
