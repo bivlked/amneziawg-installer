@@ -64,7 +64,7 @@
   "inLanguage": "en",
   "image": "https://bivlked.github.io/amneziawg-installer/assets/og-warp.png",
   "datePublished": "2026-07-30",
-  "dateModified": "2026-12-07",
+  "dateModified": "2026-12-08",
   "author": { "@type": "Person", "name": "bivlked" },
   "publisher": { "@type": "Organization", "name": "amneziawg-installer", "logo": { "@type": "ImageObject", "url": "https://bivlked.github.io/amneziawg-installer/assets/apple-touch-icon.png" } },
   "mainEntityOfPage": "https://bivlked.github.io/amneziawg-installer/warp-ru/",
@@ -103,6 +103,7 @@
       <span>Around 11,800 Russian networks, updated automatically</span>
       <span>Traffic to the rest of the world is untouched</span>
     </div>
+    <p class="inline-note">Checked against v6.8.0, 8 December 2026.</p>
   </div>
 </section>
 
@@ -168,6 +169,7 @@
       <h3>What this setup does not give you</h3>
       <p>Russian sites will see a <strong>Cloudflare address, not a Russian one</strong>. A service that only needs to stop seeing a foreign data centre will accept that; one that specifically requires a Russian address will not, and for that you need a <a href="/amneziawg-installer/cascade/">cascade with a second server in Russia</a>.</p>
       <p>The limits of this setup. WARP addresses are shared among many users, so some sites may greet them with a captcha or a geo restriction. The setup works over IPv4. The network list comes from a third-party service and can be wrong in both directions: it may miss a Russian network, or hand over one that is not. Russian traffic goes through an additional tunnel: that costs a few extra milliseconds and some CPU. Traffic to the rest of the world keeps its old path.</p>
+      <p>The installer does not manage this setup, so two of its own commands need care. A <code>--force</code> reinstall rebuilds <code>awg0.conf</code> and drops an <code>ip rule</code> line kept there (keep the rule in <code>warp.conf</code> and nothing is lost). Before <code>--uninstall</code>, take the setup down first, or <code>awg-quick@warp</code> stays enabled with no config. IPv6 on the device is a separate layer: with split routing (<code>--route-custom</code>) it gets no route into the tunnel and goes around it, which <code>curl -6 ifconfig.co</code> on the device will show. Details are in <a href="https://github.com/bivlked/amneziawg-installer/blob/main/WARP-RU.en.md">WARP-RU.en.md</a>.</p>
     </div>
     <p>It is not always worth doing. If Russian sites already open, there is nothing to fix. If the problem is that the tunnel itself is cut on the way to your server, that is a different story and this setup will not help. And if Russian addresses can be kept out of the tunnel on the client side, a list in the client config is simpler - Russian traffic then bypasses the VPN and leaves from your home address.</p>
     <div class="cta-row">

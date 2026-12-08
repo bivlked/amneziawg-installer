@@ -65,7 +65,7 @@
   "inLanguage": "ru",
   "image": "https://bivlked.github.io/amneziawg-installer/assets/og-manage-ru.png",
   "datePublished": "2026-07-26",
-  "dateModified": "2026-12-07",
+  "dateModified": "2026-12-08",
   "author": { "@type": "Person", "name": "bivlked" },
   "publisher": { "@type": "Organization", "name": "amneziawg-installer", "logo": { "@type": "ImageObject", "url": "https://bivlked.github.io/amneziawg-installer/assets/apple-touch-icon.png" } },
   "mainEntityOfPage": "https://bivlked.github.io/amneziawg-installer/ru/manage/",
@@ -99,13 +99,14 @@
       <a class="btn btn-primary" href="#commands">Все команды</a>
       <a class="btn" href="#json">JSON для ботов</a>
     </div>
+    <p class="inline-note">Проверено на версии 6.8.0, 8 декабря 2026.</p>
   </div>
 </section>
 
 <section id="recipes">
   <div class="wrap">
     <h2>Типовые задачи</h2>
-    <p class="sub">Ниже только подкоманды, полный вызов выглядит так: <code>sudo bash /root/awg/manage_amneziawg.sh &lt;команда&gt;</code>.</p>
+    <p class="sub">Ниже только подкоманды, полный вызов выглядит так: <code>sudo bash /root/awg/manage_amneziawg.sh &lt;команда&gt;</code>. Если сервер ставился с <code>--conf-dir=ПУТЬ</code> (начиная с v6.8.0), скрипт и все файлы с этой страницы лежат в этой папке, а не в <code>/root/awg</code>, и скрипт находит её сам. С <code>--clients-subdir</code> (начиная с v6.6.0) файлы клиентов лежат в <code>/root/awg/clients</code>.</p>
     <div class="tablewrap">
       <table class="dtable">
         <thead><tr><th>Задача</th><th>Команда</th></tr></thead>
@@ -143,7 +144,7 @@
           <tr><td><code>regen [имя ...]</code></td><td>Перевыпускает файлы клиента, сохраняя ключи и адрес. <code>--reset-routes</code> сбрасывает маршрутизацию к текущему режиму.</td><td class="y">объект</td></tr>
           <tr><td><code>port &lt;номер&gt;</code></td><td>Меняет UDP-порт сервера: файрвол, настройки и конфиги всех клиентов обновляются, при сбое изменения откатываются.</td><td class="y">объект</td></tr>
           <tr><td><code>exit-ip &lt;IPv4|off&gt;</code></td><td>Задаёт адрес, с которого трафик клиентов выходит в интернет; конфиги клиентов не меняются. <a href="/amneziawg-installer/ru/exit-ip/">Как это работает</a>.</td><td class="y">объект</td></tr>
-          <tr><td><code>block-ru [on|off|update]</code></td><td>Закрывает клиентам доступ к российским адресам IPv4; без аргумента показывает состояние.</td><td class="y">объект</td></tr>
+          <tr><td><code>block-ru [on|off|update]</code></td><td>Закрывает клиентам доступ к российским адресам IPv4; без аргумента показывает состояние. Если iptables или ipset не ответили, называет, что проверить не удалось, а не сообщает, что блокировки нет (начиная с v6.8.0).</td><td class="y">объект</td></tr>
           <tr><td><code>modify &lt;имя&gt; &lt;параметр&gt; &lt;значение&gt;</code></td><td>Меняет отдельный параметр клиента.</td><td class="y">объект</td></tr>
           <tr><td><code>rename &lt;старое&gt; &lt;новое&gt;</code></td><td>Переименовывает клиента; ключи, адрес и конфиг остаются прежними.</td><td class="y">объект</td></tr>
           <tr><td><code>expiry &lt;имя&gt; [set|extend &lt;срок&gt;|clear]</code></td><td>Показывает, задаёт, продлевает или снимает срок действия клиента без новых ключей.</td><td class="y">объект</td></tr>
@@ -151,7 +152,7 @@
           <tr><td><code>restore [файл]</code></td><td>Восстанавливает из копии и сообщает, был ли откат.</td><td class="y">объект</td></tr>
           <tr><td><code>check</code></td><td>Состояние сервера: модуль, сервис, порт, файрвол, поколение протокола, версии скриптов, адреса входа и выхода, состояние block-ru. Алиас: <code>status</code>.</td><td class="y">объект</td></tr>
           <tr><td><code>diagnose</code></td><td>Самодиагностика: ядро, sysctl и UFW, а с <code>--carrier=</code> ещё и сверка обфускации с профилем мобильного оператора (<code>beeline_msk</code>, <code>yota_msk</code>, <code>tele2_msk</code>, <code>tele2_krasnoyarsk</code>, <code>tattelecom</code>, <code>megafon_regions</code>, <code>tmobile_us</code>).</td><td>только текст</td></tr>
-          <tr><td><code>show</code></td><td>Состояние <code>awg show</code> со скрытыми ключами.</td><td>только текст</td></tr>
+          <tr><td><code>show</code></td><td>Состояние <code>awg show</code> со скрытыми ключами и поколение протокола установки.</td><td>только текст</td></tr>
           <tr><td><code>qr &lt;имя&gt; [--vpn]</code></td><td>Показывает QR-код клиента в терминале; с <code>--vpn</code> - QR ссылки <code>vpn://</code> для Amnezia VPN.</td><td>только текст</td></tr>
           <tr><td><code>restart</code></td><td>Перезапускает сервис AmneziaWG.</td><td class="y">объект</td></tr>
           <tr><td><code>repair-module</code></td><td>Пересобирает модуль ядра после обновления ядра и возвращает туннель. Алиас: <code>repair</code>.</td><td class="y">объект</td></tr>
@@ -200,7 +201,7 @@
         <p class="cap">Любой сбой, включая прерванное подтверждение:</p>
         <pre>{"command":"remove","ok":false,"error":"confirmation denied","rc":1}</pre>
       </div>
-      <p class="inline-note">Поле <code>error</code> - человекочитаемый текст, он бывает локализован. Машинные решения принимаются по <code>ok</code>, <code>rc</code> и <code>status</code>. Две ловушки. Первая: <code>repair-module.rc</code> - это внутренний код проверки модуля, а не код возврата процесса. Вторая: ошибка в аргументах тоже приходит конвертом, и в поле <code>command</code> окажется либо <code>help</code>, либо сама неизвестная команда, а не одно из канонических имён команд. Алиасы приводятся к канону: в ответе всегда <code>check</code> и <code>repair-module</code>, как бы команду ни набрали.</p>
+      <p class="inline-note">Поле <code>error</code> - человекочитаемый текст, он бывает локализован. Машинные решения принимаются по <code>ok</code>, <code>rc</code> и <code>status</code>. Две ловушки. Первая: <code>repair-module.rc</code> - это внутренний код проверки модуля, а не код возврата процесса. Код самого помощника лежит в <code>repair_rc</code>, донастройки пакетов - в <code>finish_rc</code>; оба заполняются только при <code>path:"helper"</code>, а если восстановление не допущено (<code>path:"refused"</code>), <code>rc</code> тоже <code>null</code>. Вторая: ошибка в аргументах тоже приходит конвертом, и в поле <code>command</code> окажется либо <code>help</code>, либо сама неизвестная команда, а не одно из канонических имён команд. Алиасы приводятся к канону: в ответе всегда <code>check</code> и <code>repair-module</code>, как бы команду ни набрали.</p>
     </div>
     <h3 class="mt">Машинные статусы клиента</h3>
     <p class="sub">Поле <code>status_code</code> есть и в <code>list --json</code>, и в <code>stats --json</code>. В отличие от статуса для человека, эти значения не зависят от языка скрипта.</p>

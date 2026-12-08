@@ -65,7 +65,7 @@
   "inLanguage": "en",
   "image": "https://bivlked.github.io/amneziawg-installer/assets/og-manage.png",
   "datePublished": "2026-07-26",
-  "dateModified": "2026-12-07",
+  "dateModified": "2026-12-08",
   "author": { "@type": "Person", "name": "bivlked" },
   "publisher": { "@type": "Organization", "name": "amneziawg-installer", "logo": { "@type": "ImageObject", "url": "https://bivlked.github.io/amneziawg-installer/assets/apple-touch-icon.png" } },
   "mainEntityOfPage": "https://bivlked.github.io/amneziawg-installer/manage/",
@@ -99,13 +99,14 @@
       <a class="btn btn-primary" href="#commands">All commands</a>
       <a class="btn" href="#json">JSON for bots</a>
     </div>
+    <p class="inline-note">Checked against v6.8.0, 8 December 2026.</p>
   </div>
 </section>
 
 <section id="recipes">
   <div class="wrap">
     <h2>Typical tasks</h2>
-    <p class="sub">Only the subcommand is shown; the full call is <code>sudo bash /root/awg/manage_amneziawg.sh &lt;command&gt;</code>.</p>
+    <p class="sub">Only the subcommand is shown; the full call is <code>sudo bash /root/awg/manage_amneziawg.sh &lt;command&gt;</code>. If the server was installed with <code>--conf-dir=PATH</code> (since v6.8.0), the script and every file on this page live in that folder instead of <code>/root/awg</code>, and the script finds the folder by itself. With <code>--clients-subdir</code> (since v6.6.0) client files go to <code>/root/awg/clients</code>.</p>
     <div class="tablewrap">
       <table class="dtable">
         <thead><tr><th>Task</th><th>Command</th></tr></thead>
@@ -143,7 +144,7 @@
           <tr><td><code>regen [name ...]</code></td><td>Regenerates the client files, keeping the keys and the address. <code>--reset-routes</code> resets the routing to the current mode.</td><td class="y">object</td></tr>
           <tr><td><code>port &lt;number&gt;</code></td><td>Changes the server UDP port: firewall, settings and every client config are updated, with a rollback if something fails.</td><td class="y">object</td></tr>
           <tr><td><code>exit-ip &lt;IPv4|off&gt;</code></td><td>Sets the address client traffic leaves from; client configs stay the same. <a href="/amneziawg-installer/exit-ip/">How it works</a>.</td><td class="y">object</td></tr>
-          <tr><td><code>block-ru [on|off|update]</code></td><td>Blocks client access to Russian IPv4 addresses; with no argument shows the state.</td><td class="y">object</td></tr>
+          <tr><td><code>block-ru [on|off|update]</code></td><td>Blocks client access to Russian IPv4 addresses; with no argument shows the state. If iptables or ipset did not answer, it names what could not be checked instead of reporting the block as missing (since v6.8.0).</td><td class="y">object</td></tr>
           <tr><td><code>modify &lt;name&gt; &lt;param&gt; &lt;value&gt;</code></td><td>Changes a single client parameter.</td><td class="y">object</td></tr>
           <tr><td><code>rename &lt;old&gt; &lt;new&gt;</code></td><td>Renames a client; keys, address and config stay the same.</td><td class="y">object</td></tr>
           <tr><td><code>expiry &lt;name&gt; [set|extend &lt;time&gt;|clear]</code></td><td>Shows, sets, extends or clears a client expiry without new keys.</td><td class="y">object</td></tr>
@@ -151,7 +152,7 @@
           <tr><td><code>restore [file]</code></td><td>Restores from a backup and reports whether a rollback happened.</td><td class="y">object</td></tr>
           <tr><td><code>check</code></td><td>Server health: module, service, port, firewall, protocol generation, script versions, entry and exit addresses, the block-ru state. Alias: <code>status</code>.</td><td class="y">object</td></tr>
           <tr><td><code>diagnose</code></td><td>Self-troubleshooting: kernel, sysctl and UFW, plus <code>--carrier=</code> to compare the obfuscation against a mobile-carrier profile (<code>beeline_msk</code>, <code>yota_msk</code>, <code>tele2_msk</code>, <code>tele2_krasnoyarsk</code>, <code>tattelecom</code>, <code>megafon_regions</code>, <code>tmobile_us</code>).</td><td>human only</td></tr>
-          <tr><td><code>show</code></td><td><code>awg show</code> status with the keys masked.</td><td>human only</td></tr>
+          <tr><td><code>show</code></td><td><code>awg show</code> status with the keys masked, plus the protocol generation of the install.</td><td>human only</td></tr>
           <tr><td><code>qr &lt;name&gt; [--vpn]</code></td><td>Prints the client QR code in the terminal; with <code>--vpn</code> the <code>vpn://</code> link QR for Amnezia VPN.</td><td>human only</td></tr>
           <tr><td><code>restart</code></td><td>Restarts the AmneziaWG service.</td><td class="y">object</td></tr>
           <tr><td><code>repair-module</code></td><td>Rebuilds the kernel module after a kernel upgrade and brings the tunnel back. Alias: <code>repair</code>.</td><td class="y">object</td></tr>
@@ -200,7 +201,7 @@
         <p class="cap">Any failure, including an aborted confirmation:</p>
         <pre>{"command":"remove","ok":false,"error":"confirmation denied","rc":1}</pre>
       </div>
-      <p class="inline-note">The <code>error</code> field is human-readable text and may be localized. In code, decide from <code>ok</code>, <code>rc</code> and <code>status</code> instead. Two traps. First, <code>repair-module.rc</code> is the internal module-check code, not the process exit code. Second, a usage error also comes back as an envelope, and <code>command</code> then holds either <code>help</code> or the unknown command itself rather than one of the canonical command names. Aliases are canonicalized: the reply always says <code>check</code> and <code>repair-module</code>, however the command was typed.</p>
+      <p class="inline-note">The <code>error</code> field is human-readable text and may be localized. In code, decide from <code>ok</code>, <code>rc</code> and <code>status</code> instead. Two traps. First, <code>repair-module.rc</code> is the internal module-check code, not the process exit code. The helper's own code is in <code>repair_rc</code> and the package follow-up in <code>finish_rc</code>; both are filled only on <code>path:"helper"</code>, and when the repair is refused (<code>path:"refused"</code>) <code>rc</code> is <code>null</code> too. Second, a usage error also comes back as an envelope, and <code>command</code> then holds either <code>help</code> or the unknown command itself rather than one of the canonical command names. Aliases are canonicalized: the reply always says <code>check</code> and <code>repair-module</code>, however the command was typed.</p>
     </div>
     <h3 class="mt">Client status codes</h3>
     <p class="sub">The <code>status_code</code> field is present in both <code>list --json</code> and <code>stats --json</code>. Unlike the human-facing status, these values do not depend on the language of the script.</p>
