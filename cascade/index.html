@@ -116,7 +116,7 @@
     <h2>How it works</h2>
     <p class="sub">One client connection, two servers, traffic split by destination.</p>
     <figure class="diagram">
-      <svg viewBox="0 0 820 360" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Traffic flow diagram: the client makes one connection to the entry server in Russia; Russian networks are sent out directly and seen from a Russian IP, while everything else is routed through a foreign exit server and seen from a foreign IP." font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+      <svg class="diagram-wide" viewBox="0 0 820 360" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Traffic flow diagram: the client makes one connection to the entry server in Russia; Russian networks are sent out directly and seen from a Russian IP, while everything else is routed through a foreign exit server and seen from a foreign IP." font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
         <defs><marker id="cad" markerWidth="9" markerHeight="9" refX="6" refY="3" orient="auto"><path d="M0 0l6 3-6 3z" fill="#3ddc97"/></marker></defs>
         <rect x="24" y="150" width="150" height="66" rx="12" fill="#1b222c" stroke="#4a5563"/>
         <text x="99" y="178" text-anchor="middle" font-size="15" font-weight="600" fill="#e6edf3">Client</text>
@@ -140,6 +140,33 @@
         <rect x="698" y="268" width="118" height="66" rx="12" fill="#1b222c" stroke="#4a5563"/>
         <text x="757" y="296" text-anchor="middle" font-size="13.5" font-weight="600" fill="#e6edf3">Foreign</text>
         <text x="757" y="314" text-anchor="middle" font-size="12" fill="#9aa7b4">clean exit IP</text>
+      </svg>
+      <svg class="diagram-narrow" viewBox="0 0 360 446" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Traffic flow diagram: the client makes one connection to the entry server in Russia; Russian networks are sent out directly and seen from a Russian IP, while everything else is routed through a foreign exit server and seen from a foreign IP." font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+        <defs><marker id="cadv" markerWidth="9" markerHeight="9" refX="6" refY="3" orient="auto"><path d="M0 0l6 3-6 3z" fill="#3ddc97"/></marker></defs>
+        <rect x="95" y="12" width="170" height="62" rx="12" fill="#1b222c" stroke="#4a5563"/>
+        <text x="180" y="39" text-anchor="middle" font-size="16" font-weight="600" fill="#e6edf3">Client</text>
+        <text x="180" y="58" text-anchor="middle" font-size="13" fill="#9aa7b4">one connection</text>
+        <line x1="180" y1="76" x2="180" y2="110" stroke="#3ddc97" stroke-width="2" marker-end="url(#cadv)"/>
+        <rect x="60" y="114" width="240" height="76" rx="12" fill="#10261c" stroke="#2bbd80"/>
+        <g transform="translate(72 126) scale(0.7)"><path d="M16 6l8 4v6c0 5-3.4 8.2-8 10-4.6-1.8-8-5-8-10v-6l8-4z" fill="#3ddc97"/></g>
+        <text x="186" y="147" text-anchor="middle" font-size="16" font-weight="600" fill="#e6edf3">Entry server</text>
+        <text x="186" y="167" text-anchor="middle" font-size="13" fill="#9aa7b4">in Russia, holds the split</text>
+        <line x1="95" y1="192" x2="95" y2="258" stroke="#3ddc97" stroke-width="2" marker-end="url(#cadv)"/>
+        <text x="104" y="222" font-size="13" fill="#9aa7b4">RU networks,</text>
+        <text x="104" y="238" font-size="13" fill="#9aa7b4">direct</text>
+        <line x1="265" y1="192" x2="265" y2="258" stroke="#3ddc97" stroke-width="2" marker-end="url(#cadv)"/>
+        <text x="256" y="222" text-anchor="end" font-size="13" fill="#9aa7b4">everything</text>
+        <text x="256" y="238" text-anchor="end" font-size="13" fill="#9aa7b4">else</text>
+        <rect x="12" y="262" width="166" height="66" rx="12" fill="#1b222c" stroke="#4a5563"/>
+        <text x="95" y="290" text-anchor="middle" font-size="15.5" font-weight="600" fill="#e6edf3">Russian sites</text>
+        <text x="95" y="309" text-anchor="middle" font-size="13" fill="#9aa7b4">seen from a Russian IP</text>
+        <rect x="182" y="262" width="166" height="66" rx="12" fill="#10261c" stroke="#2bbd80"/>
+        <text x="265" y="290" text-anchor="middle" font-size="15.5" font-weight="600" fill="#e6edf3">Exit server</text>
+        <text x="265" y="309" text-anchor="middle" font-size="13" fill="#9aa7b4">abroad</text>
+        <line x1="265" y1="330" x2="265" y2="364" stroke="#3ddc97" stroke-width="2" marker-end="url(#cadv)"/>
+        <rect x="182" y="368" width="166" height="66" rx="12" fill="#1b222c" stroke="#4a5563"/>
+        <text x="265" y="396" text-anchor="middle" font-size="15.5" font-weight="600" fill="#e6edf3">Foreign</text>
+        <text x="265" y="415" text-anchor="middle" font-size="13" fill="#9aa7b4">clean exit IP</text>
       </svg>
       <figcaption>One client connection. The entry server sends Russian traffic out directly and routes the rest through a foreign exit.</figcaption>
     </figure>

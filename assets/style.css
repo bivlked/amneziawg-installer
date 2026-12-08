@@ -164,6 +164,10 @@ a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px soli
   /* Схема каскада при сжатии до ширины экрана даёт кегль около 5px.
      Держим минимальную ширину и отдаём горизонтальную прокрутку. */
   .diagram svg { min-width: 680px; }
+  /* Где есть вертикальный вариант схемы, на узком экране показываем его
+     вместо широкой: читается без прокрутки. */
+  .diagram .diagram-wide { display: none; }
+  .diagram svg.diagram-narrow { display: block; min-width: 0; max-width: 420px; }
   /* Декоративная иллюстрация в шапке дублирует текст лида и на узком
      экране нечитаема - убираем, контент поднимается выше. */
   .hero-art { display: none; }
@@ -203,6 +207,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px soli
 /* diagram (cascade) */
 .diagram { margin: 0 0 6px; overflow-x: auto; }
 .diagram svg { width: 100%; height: auto; display: block; max-width: 820px; margin: 0 auto; }
+.diagram .diagram-narrow { display: none; }
 .diagram figcaption { color: var(--text-dim); font-size: 14px; text-align: center; margin-top: 12px; }
 
 /* card variants: tag label + lead card */
