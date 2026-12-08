@@ -16,10 +16,13 @@ sudo bash ./install_amneziawg_en.sh
 - Meant for a clean VPS dedicated to the VPN, not a home router, shared hosting or a server that does other work: the installer hardens and tunes the whole machine (UFW, Fail2Ban, sysctl).
 - Systems: for a new server Ubuntu 24.04 or Debian 13; Ubuntu 26.04 is also supported; Debian 12 still works but is kept for existing servers, not new ones; Ubuntu 25.10 is not supported since version 6.0.0. Architectures: x86_64, ARM64, ARMv7. The machine-readable source of truth is `docs/support-matrix.json` (linked below).
 - It creates two clients and saves their configs and QR codes (PNG, including a QR of the `vpn://` link for Amnezia VPN) in `/root/awg/` on the server; at the end the script prints where the files are and how to copy them with `scp`. Clients are managed afterwards with `manage_amneziawg.sh` (`add`, `remove`, `list`, `regen`); time-limited access is `add <name> --expires=7d`.
+- Where the files live: by default everything is in `/root/awg/`. Since version 6.6.0 `--clients-subdir` puts client files into the `clients` subfolder of the work folder. Since version 6.8.0 `--conf-dir=PATH` moves the whole work folder (settings, keys, clients, scripts, logs) elsewhere, for example `/opt/awg`; the path is recorded in `/etc/amneziawg-installer.dir`, so a re-run, `--uninstall` and `manage_amneziawg.sh` find it by themselves. Both flags are for new installs only.
+- Since version 6.8.0 the install ends with a numbered "Left to do by hand" list: the warnings that need action, collected in one place.
 - Recommended clients: WG Tunnel or AmneziaWG on Android, AmneziaWG on iPhone, Mac and Windows (phones scan the QR code, Mac and Windows import the `.conf` file); Amnezia VPN is supported and takes the `vpn://` link.
 - Since version 6.0.0 a new install gets the AmneziaWG 3.1 profile (header encryption with `HeaderProtectionKey` and extra padding with `ContentPaddingAddition`). Clients without 3.1 support (routers on stable KeeneticOS, stable Hiddify, old apps) need a server installed with `--protocol=2.0`. On a kernel older than 6.7 and on 32-bit ARM the installer picks 2.0 by itself; ARM64 gets 3.1 since version 6.2.0. A running server keeps its generation through updates; switching normally means `--uninstall` and a new install with new client profiles (restoring a backup made on the other generation also changes it). Details are on the AmneziaWG 3.1 and 3.0 page below.
 - A Synology NAS (DSM) is not supported by the installer: its kernel is too old to build the module. A manual userspace path is described in the advanced reference, section "AmneziaWG on a Synology NAS (DSM)".
 - Everything below exists in English and in Russian.
+- Checked against version 6.8.0 on 8 December 2026.
 
 ## Docs
 
