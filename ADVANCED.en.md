@@ -72,6 +72,7 @@ This is a supplement to the main [README.en.md](README.en.md), containing deeper
 - [🔧 Raspberry Pi and ARM64 Support](#arm-support-adv)
 - [🐧 Connecting a Linux machine as a client](#linux-client-adv)
   - [A split route list and the server address](#linux-client-loop-adv)
+  - [IPv6 disabled on the client](#linux-client-ipv6-off-adv)
 - [📦 LXC / Docker via amneziawg-go (userspace)](#lxc-userspace-adv)
 - [🗄️ AmneziaWG on a Synology NAS (DSM)](#synology-adv)
 - [⚠️ Known Limitations](#limitations-adv)
@@ -1655,6 +1656,7 @@ sudo systemctl restart awg-quick@awg0</pre>
   <tr><td>MTS (Primorsky Krai)</td><td>Jc=3, I1=&lt;r 48&gt; (May 2026)</td><td><code>--preset=mobile</code> + I1=&lt;r 48&gt;</td><td>✅</td></tr>
   <tr><td>MTS (Moscow)</td><td>a random I1=&lt;r 96&gt; and longer does not pass, &lt;r 64&gt; and a DNS-shaped I1 pass; Jc/Jmin/Jmax make no difference (measured, September 2026)</td><td>DNS-shaped I1 (written by the installer on fresh installs since v5.33.0) or &lt;r 64&gt;, see <a href="#no-hs-mobile-adv">the diagnosis</a></td><td>✅</td></tr>
   <tr><td>Beeline</td><td>default</td><td><code>--preset=default</code></td><td>✅</td></tr>
+  <tr><td>Beeline (Moscow)</td><td>standard port, defaults (August 2026, <a href="https://github.com/bivlked/amneziawg-installer/issues/209">#209</a>)</td><td>standard install</td><td>✅ in central Moscow; in the southern part outside the MKAD ring road it sometimes drops</td></tr>
   <tr><td>Megafon (Moscow)</td><td>Jc=3, Jmin=80, Jmax=268</td><td><code>--preset=mobile</code></td><td>🔄 testing</td></tr>
   <tr><td>Megafon (regions)</td><td><b>I1=absent</b></td><td><code>--preset=mobile</code> + remove <code>I1</code></td><td>✅</td></tr>
   <tr><td>T-Mobile (Moscow and region)</td><td>narrow profile: Jc=6, Jmin=10, Jmax=50, DNS-mimic I1=&lt;r 2&gt;&lt;b 0x8580...&gt; (full value in the routers section below; the Amnezia app used to put a similar I1 on its servers, and since version 5.1.0.6 its new servers are set up without I1); full tunnel <code>0.0.0.0/0, ::/0</code></td><td>manual parameters; the <code>diagnose --carrier=tmobile_us</code> profile (the name is historical, the profile is for this carrier) checks Jc/Jmin/Jmax and that I1 is binary; <code>--preset=mobile</code> does not fit here</td><td>✅</td></tr>
@@ -2254,7 +2256,7 @@ The rule is applied automatically on install and reinstall (`--force`) for v5.17
 
 If the tunnel does not come up at all on cellular (the handshake never completes) while it works fine on Wi-Fi, there are TWO known causes, and one look at the server tells them apart.
 
-**Cause one: the port.** The server listens on a random UDP port in 10000-59999 (older installs without `--port` on 39743); some carriers drop that non-standard UDP port but reliably pass `443/udp` - it looks like QUIC/HTTP3. `--preset=mobile` does not help here: it changes the traffic disguise, not the port. The tell: the server sees **nothing at all** - `tcpdump` on your port is silent and there is no peer activity in `awg show`.
+**Cause one: the port.** The server listens on a random UDP port in 10000-59999 (older installs without `--port` on 39743); some carriers drop that non-standard UDP port but pass `443/udp`: QUIC is expected on that port, so a filter by port number usually leaves it alone. The traffic does not start to look like QUIC, only the port matches. `--preset=mobile` does not help here: it changes the traffic disguise, not the port. The tell: the server sees **nothing at all** - `tcpdump` on your port is silent and there is no peer activity in `awg show`.
 
 **Cause two: the shape of the `I1` concealment packet.** The tell is the opposite: packets from the client **do arrive**, the peer's `endpoint` updates, the received counter grows, and `latest handshake` never moves. Analysis and measurement: [the handshake never completes on cellular](#no-hs-mobile-adv).
 
@@ -2269,7 +2271,25 @@ sudo ufw allow 443/udp
 sudo systemctl restart awg-quick@awg0
 ```
 
-After a change by hand, re-issue the client configs (`sudo bash /root/awg/manage_amneziawg.sh regen <name>`), the new port lands in `Endpoint`, and re-import them on the devices. Port 443 also works on regular networks, so you can move all devices to it.
+After a change by hand, re-issue the client configs (`sudo bash /root/awg/manage_amneziawg.sh regen <name>`), the new port lands in `Endpoint`, and re-import them on the devices.
+
+There is no port that is best everywhere: which one gets through depends on the carrier and even on the area. In my field test on MTS the standard port did not get through while `443/udp` worked, but on other carriers it can be the other way round. So check the new port on one device first and leave the rest alone.
+
+**How to check a port on one device.** The server can accept two ports at once: the rule below redirects incoming `443/udp` to the current port, while `ListenPort` and the configs of the other devices stay as they are.
+
+```bash
+PORT=$(sudo awg show awg0 listen-port)
+sudo iptables -t nat -A PREROUTING -p udp --dport 443 -j REDIRECT --to-ports "$PORT"
+```
+
+On the device under test change only the port in `Endpoint`, to `443`. There is no need to open 443 in UFW: the filter sees the packet with the port already redirected (checked on 8 December 2026 on 6.8.0). The rule lasts until a reboot and is removed with the same command with `-D` instead of `-A`. To keep it across reboots, add two lines with your port number to the `[Interface]` section of `/etc/amnezia/amneziawg/awg0.conf` and restart the service:
+
+```ini
+PostUp = iptables -t nat -A PREROUTING -p udp --dport 443 -j REDIRECT --to-ports <port>
+PostDown = iptables -t nat -D PREROUTING -p udp --dport 443 -j REDIRECT --to-ports <port>
+```
+
+Before changing the port with the `port` command, remove these lines and drop the rule with the old number (the command above with `-D`), and after the change put the lines back with the new number; if you move to 443 itself, they are no longer needed. A reinstall (`--force`) writes the `[Interface]` section anew, so add the lines again after it.
 
 > If, on the other hand, the tunnel comes up but some sites (e.g. YouTube) do not open while the VPN is connected, the cause is usually not the port but the device's IPv6 going around the tunnel. Since v5.31.0 that applies to profiles issued earlier and to your own network list (`--route-custom`): a full tunnel, the default mode included, takes IPv6 in, so this cause no longer applies to it. See the [IPv6 in IPv4-only mode](#ipv6-tunnel-adv) section for the explanation and fix.
 
@@ -2637,6 +2657,16 @@ sudo ip -6 route add <server-address>/128 via <your-IPv6-gateway>  # IPv6
 ```
 
 `modify <name> AllowedIPs` writes the list as given and warns if it holds the server address.
+
+<a id="linux-client-ipv6-off-adv"></a>
+### IPv6 disabled on the client
+
+If IPv6 is disabled on the client (`net.ipv6.conf.all.disable_ipv6=1` or `net.ipv6.conf.default.disable_ipv6=1`), `awg-quick up` stops with an error as soon as the config has any IPv6 entry, and the tunnel does not come up:
+
+- an IPv6 network in `AllowedIPs`, for example `::/0`: `Error: IPv6 is disabled on nexthop device`;
+- an IPv6 address in `Address`: `Error: ipv6: IPv6 is disabled on this device`.
+
+Full-tunnel profiles carry an IPv6 route in `AllowedIPs`: `::/0` in the default mode, `2000::/3` in the Amnezia list mode, so they will not come up on such a machine. There are two ways out: enable IPv6 (`sudo sysctl -w net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0`) or remove the IPv6 entries from the client config: keep only IPv4 networks in `AllowedIPs` (for a full tunnel that is `0.0.0.0/0`) and delete the IPv6 address from `Address` if there is one. IPv6 will not leak around the tunnel: on a machine without IPv6 it has nowhere to go. In my test on Ubuntu 24.04 an IPv4-only config came up on the same machine without errors. Edit the config on the client: `regen` on the server issues it again with the IPv6 route.
 
 ### Careful on a remote machine (risk of losing SSH)
 
