@@ -598,7 +598,7 @@ For the changelog, see **[CHANGELOG.en.md](CHANGELOG.en.md)**.
 
 For the roadmap and priorities, see **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 
-For a two-server cascade with a split exit for Russian and foreign traffic (split-tunnel), see **[CASCADE.en.md](CASCADE.en.md)**.
+For a two-server cascade with a split exit for Russian and foreign traffic (split-tunnel), see **[CASCADE.en.md](CASCADE.en.md)**, with a diagram and a short overview on the [cascade page](https://bivlked.github.io/amneziawg-installer/cascade/).
 
 For selectively routing the Russian segment through Cloudflare WARP via a BGP feed on a single server, see **[WARP-RU.en.md](WARP-RU.en.md)**.
 
@@ -648,7 +648,7 @@ For selectively routing the Russian segment through Cloudflare WARP via a BGP fe
 
 <details>
   <summary><strong>Q: Can I make Russian traffic go directly while the rest exits abroad?</strong></summary>
-  <b>A:</b> Yes, via a two-server cascade: the client connects to an entry server (ideally in Russia), Russian traffic exits directly from it, and everything else goes through a second server abroad. The split is on the server side, nothing special is needed on the client. Step-by-step guide in <a href="CASCADE.en.md">CASCADE.en.md</a>.
+  <b>A:</b> Yes, via a two-server cascade: the client connects to an entry server (ideally in Russia), Russian traffic exits directly from it, and everything else goes through a second server abroad. The split is on the server side, nothing special is needed on the client. Step-by-step guide in <a href="CASCADE.en.md">CASCADE.en.md</a>, diagram on the <a href="https://bivlked.github.io/amneziawg-installer/cascade/">project site</a>.
 </details>
 
 <details>

@@ -1,6 +1,6 @@
 # Two-server cascade: split exit for Russian and foreign traffic
 
-[Русская версия](CASCADE.md) · [Documentation](README.en.md) · [Project site](https://bivlked.github.io/amneziawg-installer/)
+[Русская версия](CASCADE.md) · [Documentation](README.en.md) · [Project site](https://bivlked.github.io/amneziawg-installer/) · [Cascade on the site](https://bivlked.github.io/amneziawg-installer/cascade/)
 
 This guide turns two `amneziawg-installer` setups into a cascade: a client connects to one server, Russian traffic goes out directly from that server, and everything else exits through a second server abroad. Russian sites then open from a Russian IP without a detour through another country, and foreign traffic uses a clean foreign exit.
 
