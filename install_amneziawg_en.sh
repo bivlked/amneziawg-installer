@@ -9,7 +9,7 @@ fi
 # AmneziaWG 3.x (3.1 by default; 2.0 by flag and on kernels older than 6.7 and on 32-bit ARM) installation and configuration script for Ubuntu/Debian servers
 # Author: @bivlked
 # Version: 6.8.0
-# Date: 2026-12-07
+# Date: 2026-12-08
 # Repository: https://github.com/bivlked/amneziawg-installer
 # ==============================================================================
 
@@ -79,8 +79,8 @@ CLI_CONF_DIR=""; CLI_CONF_DIR_SET=0
 # Verified in step5_download_scripts() after curl.
 # Verification is skipped when AWG_BRANCH is overridden (test branch).
 # Format: sha256sum output (hex, 64 chars).
-COMMON_SCRIPT_SHA256="79d0369481b26b1b1706a275b35e6a4ad40ffb623c481b5965535489fd64e3fc"
-MANAGE_SCRIPT_SHA256="5ef405d392e509bf76d353c7a95fc99b1b8a249e39fe2ad1f9599801dd540582"
+COMMON_SCRIPT_SHA256="2125df93f32d2391e855f74bb0b81182dc66eb5c60e5e907b036c469734727e9"
+MANAGE_SCRIPT_SHA256="54af4b57e393448f7ae2ac98da8a153de70fdb5ce7a5ea0114fb075de042bb29"
 
 # Module pin for kernels older than 6.7 with no prebuilt (H0, 31 jul 2026). The
 # PPA module is not used there (see _kernel_supports_awg3); the module is built

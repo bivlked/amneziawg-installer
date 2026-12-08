@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [6.8.0] - 2026-12-07
+## [6.8.0] - 2026-12-08
 
 **v6.8.0** - your own work directory with `--conf-dir` instead of `/root/awg`, and a "Left to do by hand" block at the end of the install.
 
