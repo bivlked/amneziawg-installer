@@ -354,9 +354,11 @@ iptables -t mangle -C PREROUTING -i awg0 -s "$CLIENT_SUBNET" -j MARK --set-mark 
     || iptables -t mangle -A PREROUTING -i awg0 -s "$CLIENT_SUBNET" -j MARK --set-mark "$FWMARK"
 
 # 5b) Block QUIC (UDP 443) with REJECT icmp-port-unreachable for immediate browser fallback to TCP TLS.
-#     In Russia, QUIC is often throttled/dropped by middleboxes. Without REJECT, browsers wait 1-3s on cold start.
-iptables -C FORWARD -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null \
-    || iptables -I FORWARD 1 -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
+#     This rule must precede the general ACCEPT (-i awg0 -j ACCEPT) that awg0.conf PostUp inserts at the top of FORWARD.
+#     On awg0 restart, PostUp inserts ACCEPT at position 1, pushing REJECT down. A plain -C would still find REJECT
+#     deeper in the chain and wouldn't restore its priority on rerun. Thus, delete old rule first, then insert at position 1.
+iptables -D FORWARD -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
+iptables -I FORWARD 1 -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
 
 # 6) NAT for client traffic leaving via awg1 (direct RU NAT -o WAN is already provided by the installer).
 iptables -t nat -C POSTROUTING -s "$CLIENT_SUBNET" -o "$AWG1_IF" -j MASQUERADE 2>/dev/null \
@@ -444,6 +446,7 @@ Create `/etc/systemd/system/awg-routing.service`:
 Description=Cascade split-routing for AWG0
 After=awg-quick@awg0.service awg-quick@awg1.service network-online.target
 Requires=awg-quick@awg0.service awg-quick@awg1.service
+PartOf=awg-quick@awg0.service
 Wants=network-online.target
 
 [Service]
@@ -459,6 +462,8 @@ ExecStart=/root/awg/awg-routing.sh
 [Install]
 WantedBy=multi-user.target
 ```
+
+The `PartOf=awg-quick@awg0.service` line links lifecycles: if `awg0` restarts, systemd automatically restarts `awg-routing` right after it, restoring rule order in the `FORWARD` chain (the QUIC REJECT rule is placed back above the general ACCEPT).
 
 Enable autostart and start the unit right away (`awg-quick@awg0` is already enabled by the installer):
 
@@ -576,10 +581,13 @@ In Russian ISP networks, QUIC (UDP 443) traffic is frequently throttled or silen
 The `awg-routing.sh` script includes:
 
 ```bash
+iptables -D FORWARD -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
 iptables -I FORWARD 1 -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
 ```
 
 When UDP 443 traffic enters `awg0`, the kernel immediately replies with an ICMP "Port Unreachable" packet. The browser skips the timeout and establishes a standard TCP TLS connection within milliseconds.
+
+This rule must reside at position 1 in the `FORWARD` chain (above the general `iptables -I FORWARD -i awg0 -j ACCEPT` rule inserted by `PostUp` in `awg0.conf` on interface startup). The `-D ... || true` preceding `-I ... 1` ensures that rerunning the script restores rule priority rather than leaving it shadowed under `ACCEPT`. In addition, `PartOf=awg-quick@awg0.service` in `awg-routing.service` ensures automatic re-execution whenever `awg0` restarts.
 
 ### 3. Video streaming and hybrid CDNs (Kinescope, etc.)
 

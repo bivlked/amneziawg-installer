@@ -350,9 +350,12 @@ iptables -t mangle -C PREROUTING -i awg0 -s "$CLIENT_SUBNET" -j MARK --set-mark 
     || iptables -t mangle -A PREROUTING -i awg0 -s "$CLIENT_SUBNET" -j MARK --set-mark "$FWMARK"
 
 # 5b) Блокировка QUIC (UDP 443) с REJECT icmp-port-unreachable для мгновенного перехода браузеров на TCP TLS.
-#     В РФ протокол QUIC часто глушится ТСПУ (silent drop). Без REJECT браузер ждёт таймаута 1-3 с ("холодный старт").
-iptables -C FORWARD -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null \
-    || iptables -I FORWARD 1 -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
+#     Правило должно стоять выше общего правила ACCEPT (-i awg0 -j ACCEPT), которое PostUp awg0.conf вставляет
+#     в начало FORWARD. При перезапуске awg0 PostUp ставит ACCEPT на 1-ю позицию, сдвигая REJECT вниз.
+#     Обычный -C нашёл бы REJECT глубже в цепочке и повторный запуск скрипта не вернул бы его наверх.
+#     Поэтому сначала снимаем старое правило (если было) и гарантированно вставляем на 1-ю позицию.
+iptables -D FORWARD -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
+iptables -I FORWARD 1 -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
 
 # 6) NAT для трафика клиентов, уходящего на выход через awg1 (для прямого RU NAT -o WAN уже есть от установщика).
 iptables -t nat -C POSTROUTING -s "$CLIENT_SUBNET" -o "$AWG1_IF" -j MASQUERADE 2>/dev/null \
@@ -440,6 +443,7 @@ conntrack -L -s 172.16.17.2 2>/dev/null \
 Description=Каскадный сплит-роутинг для AWG0
 After=awg-quick@awg0.service awg-quick@awg1.service network-online.target
 Requires=awg-quick@awg0.service awg-quick@awg1.service
+PartOf=awg-quick@awg0.service
 Wants=network-online.target
 
 [Service]
@@ -455,6 +459,8 @@ ExecStart=/root/awg/awg-routing.sh
 [Install]
 WantedBy=multi-user.target
 ```
+
+Строка `PartOf=awg-quick@awg0.service` связывает жизненный цикл: если `awg0` перезапустится, systemd автоматически перезапустит `awg-routing` следом, восстановив порядок правил в цепочке `FORWARD` (правило REJECT для QUIC встанет выше общего ACCEPT).
 
 Включите автозапуск и сразу запустите юнит (`awg-quick@awg0` установщик уже включил):
 
@@ -572,10 +578,13 @@ ufw allow in on awg0 from 172.16.17.0/24 to 172.16.17.1 port 53 proto tcp
 Скрипт `awg-routing.sh` содержит правило:
 
 ```bash
+iptables -D FORWARD -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
 iptables -I FORWARD 1 -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
 ```
 
-При обращении к UDP 443 ядро AWG0 мгновенно отвечает клиенту пакетом ICMP «Port Unreachable». Браузер не ждёт таймаута рукопожатия UDP и доли секунды спустя устанавливает стандартное соединение по TCP HTTPS.
+При обращении к UDP 443 ядро AWG0 мгновенно отвечает клиенту пакетом ICMP "Port Unreachable". Браузер не ждёт таймаута рукопожатия UDP и доли секунды спустя устанавливает стандартное соединение по TCP HTTPS.
+
+Правило обязательно должно находиться на 1-й позиции в цепочке `FORWARD` (выше общего правила `iptables -I FORWARD -i awg0 -j ACCEPT`, которое `PostUp` в `awg0.conf` добавляет при старте интерфейса). Конструкция с `-D ... || true` перед `-I ... 1` гарантирует, что при повторном запуске скрипта правило не останется погребённым под `ACCEPT`. А директива `PartOf=awg-quick@awg0.service` в юните `awg-routing.service` обеспечивает автоматический перезапуск скрипта и восстановление приоритета правил при любом перезапуске `awg0`.
 
 ### 3. Стриминг видео и платформы с гибридными CDN (Kinescope и др.)
 
