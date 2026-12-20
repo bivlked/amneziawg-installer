@@ -20,6 +20,7 @@ This guide turns two `amneziawg-installer` setups into a cascade: a client conne
 - [Step 4. The routing script](#step4)
 - [Step 5. Autostart after reboot](#step5)
 - [Verification](#verify)
+- [Speed optimization and latency tuning](#optimization)
 - [Updating the list of Russian networks](#update)
 - [Three servers: entry, middle and exit](#three-hop)
 - [Own addresses for entry, exit and tunnel](#own-addresses)
@@ -175,6 +176,8 @@ AWG1_IF="awg1"                           # name of the tunnel interface to the e
 AWG1_ENDPOINT="CHANGE_ME"               # external IP of AWG1 (Endpoint from awg1.conf, without the port)
 AWG1_SRC=""                             # optional: an AWG0 address of your own to hold the tunnel to AWG1 from
                                         # (empty = the main address; see "Own addresses for entry, exit and tunnel")
+LOCAL_DNS=""                            # optional: local DNS address on AWG0 (e.g. "172.16.17.1")
+                                        # to redirect client DNS queries to the entry server (see "Optimization")
 TABLE_ID=100                            # routing table number for "to the exit" traffic
 FWMARK="0x1"                            # mark for traffic leaving via awg1
 RULE_PRIO=10000                        # ip rule priority (uncommon, to avoid collisions)
@@ -183,7 +186,7 @@ RU_ZONE_FALLBACK_URL="https://raw.githubusercontent.com/bivlked/amneziawg-instal
 AWG_DIR="/root/awg"
 EXTRA_RU_NETS=""                        # your own addresses/networks to route through Russia (space
                                         # separated), e.g. "203.0.113.7 198.51.100.0/24". Useful for
-                                        # .ru sites behind a foreign CDN: by address they look foreign
+                                        # .ru sites behind a foreign CDN or hybrid video CDNs (Kinescope, etc.)
 EXTRA_FOREIGN_NETS=""                   # your own addresses/networks to route through the exit (space
                                         # separated) even when they are in the RU list. Useful for YouTube
                                         # and Google caches inside Russian ISP networks. An address in both
@@ -350,9 +353,24 @@ iptables -t mangle -C PREROUTING -i awg0 -s "$CLIENT_SUBNET" -m set --match-set 
 iptables -t mangle -C PREROUTING -i awg0 -s "$CLIENT_SUBNET" -j MARK --set-mark "$FWMARK" 2>/dev/null \
     || iptables -t mangle -A PREROUTING -i awg0 -s "$CLIENT_SUBNET" -j MARK --set-mark "$FWMARK"
 
+# 5b) Block QUIC (UDP 443) with REJECT icmp-port-unreachable for immediate browser fallback to TCP TLS.
+#     This rule must precede the general ACCEPT (-i awg0 -j ACCEPT) that awg0.conf PostUp inserts at the top of FORWARD.
+#     On awg0 restart, PostUp inserts ACCEPT at position 1, pushing REJECT down. A plain -C would still find REJECT
+#     deeper in the chain and wouldn't restore its priority on rerun. Thus, delete old rule first, then insert at position 1.
+iptables -D FORWARD -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
+iptables -I FORWARD 1 -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
+
 # 6) NAT for client traffic leaving via awg1 (direct RU NAT -o WAN is already provided by the installer).
 iptables -t nat -C POSTROUTING -s "$CLIENT_SUBNET" -o "$AWG1_IF" -j MASQUERADE 2>/dev/null \
     || iptables -t nat -A POSTROUTING -s "$CLIENT_SUBNET" -o "$AWG1_IF" -j MASQUERADE
+
+# 6b) Redirect client DNS queries to AWG0 local resolver (if LOCAL_DNS is set).
+if [ -n "$LOCAL_DNS" ]; then
+    iptables -t nat -C PREROUTING -i awg0 -s "$CLIENT_SUBNET" -p udp --dport 53 -j DNAT --to-destination "$LOCAL_DNS:53" 2>/dev/null \
+        || iptables -t nat -A PREROUTING -i awg0 -s "$CLIENT_SUBNET" -p udp --dport 53 -j DNAT --to-destination "$LOCAL_DNS:53"
+    iptables -t nat -C PREROUTING -i awg0 -s "$CLIENT_SUBNET" -p tcp --dport 53 -j DNAT --to-destination "$LOCAL_DNS:53" 2>/dev/null \
+        || iptables -t nat -A PREROUTING -i awg0 -s "$CLIENT_SUBNET" -p tcp --dport 53 -j DNAT --to-destination "$LOCAL_DNS:53"
+fi
 
 # The final line must not lie: if some of your own addresses did not make it, they will leave
 # through the far leg, and a silent "OK" would send the investigation the wrong way.
@@ -368,6 +386,8 @@ fi
 ```
 
 Set your `CLIENT_SUBNET` and `AWG1_ENDPOINT` at the top, make the file executable, and run it. `CLIENT_SUBNET` is the network (ending in zero), not the server address: if `awg0.conf` has `Address = 172.16.17.1/24`, then `CLIENT_SUBNET="172.16.17.0/24"`. `AWG1_ENDPOINT` is the AWG1 public IP (from `Endpoint` in `awg1.conf`, without the port).
+
+`LOCAL_DNS` is the local DNS address on AWG0 (e.g. `172.16.17.1`). Empty (disabled) by default. When set, the script redirects client DNS queries to the gateway so they resolve locally and remain available even if the foreign exit fails (see [Speed optimization and latency tuning](#optimization)).
 
 `EXTRA_RU_NETS` is optional. It exists for individual addresses you want routed through the Russian leg against what the list says. The typical case is a site in the `.ru` zone sitting behind a foreign CDN: by destination address it looks foreign, so it leaves through the far leg. Keep such addresses here, because adding them to the live `ru` set by hand achieves nothing - the next run of the script rebuilds the set and wipes them.
 
@@ -387,8 +407,8 @@ What the script does, step by step:
 2. Loads the networks into `ipset` through a temp set, adds your `EXTRA_RU_NETS` to the same set, and atomically swaps the working one (`ipset swap`) - with no window where the set is empty. Your `EXTRA_FOREIGN_NETS` are loaded the same way into a separate set, `extra_foreign`.
 3. Creates a routing table for marked traffic and an `ip rule` by mark. The table is addressed by number, so no `rt_tables` file is needed. The same table gets a fallback `unreachable` route: while `awg1` restarts, marked traffic is dropped instead of going out directly.
 4. Lays a route to AWG1 itself outside the tunnel, otherwise packets to it would loop. With `AWG1_SRC` set, it moves the tunnel to AWG1 onto that address (see [Own addresses for entry, exit and tunnel](#own-addresses)).
-5. Marks traffic: to your `EXTRA_FOREIGN_NETS` - marked first, to Russian networks - direct (`RETURN`), the rest - marked to leave via `awg1`.
-6. Adds NAT for traffic leaving via `awg1`.
+5. Marks traffic: to your `EXTRA_FOREIGN_NETS` - marked first, to Russian networks - direct (`RETURN`), the rest - marked to leave via `awg1`. In the `FORWARD` chain (step 5b) blocks outgoing QUIC (UDP 443) with `icmp-port-unreachable` to prevent browser cold-start timeouts.
+6. Adds NAT for traffic leaving via `awg1`. If `LOCAL_DNS` is set (step 6b), redirects client DNS queries to the local resolver on AWG0.
 
 <a id="foreign-nets"></a>
 **How to find addresses for `EXTRA_FOREIGN_NETS`.** The list works by address, not by domain, and every ISP has its own cache addresses, so you have to find yours. Close YouTube on the client, turn on byte accounting in conntrack on AWG0 (it only sees new connections), then start a YouTube video on the client and let it play for a minute. Replace `172.16.17.2` with the client's address from its config (`Address`):
@@ -426,6 +446,7 @@ Create `/etc/systemd/system/awg-routing.service`:
 Description=Cascade split-routing for AWG0
 After=awg-quick@awg0.service awg-quick@awg1.service network-online.target
 Requires=awg-quick@awg0.service awg-quick@awg1.service
+PartOf=awg-quick@awg0.service
 Wants=network-online.target
 
 [Service]
@@ -441,6 +462,8 @@ ExecStart=/root/awg/awg-routing.sh
 [Install]
 WantedBy=multi-user.target
 ```
+
+The `PartOf=awg-quick@awg0.service` line links lifecycles: if `awg0` restarts, systemd automatically restarts `awg-routing` right after it, restoring rule order in the `FORWARD` chain (the QUIC REJECT rule is placed back above the general ACCEPT).
 
 Enable autostart and start the unit right away (`awg-quick@awg0` is already enabled by the installer):
 
@@ -511,6 +534,120 @@ iptables -t mangle -L PREROUTING -n -v
 # RETURN ... match-set ru dst    <- packets to RU went up (direct)
 # MARK   ... MARK set 0x1        <- the rest went up (via awg1)
 ```
+
+<a id="optimization"></a>
+## Speed optimization and latency tuning
+
+A cascading setup is particularly sensitive to latency because client requests are split between two distinct egress paths. Below are verified optimizations that eliminate cold-start browser freezes, video buffering, and client dependency on the foreign leg for Russian services.
+
+### 1. Local DNS and disabling IPv6 AAAA queries
+
+By default, client configurations specify `DNS = 1.1.1.1`. This means **all** DNS queries are sent across the foreign `awg1` tunnel:
+- If the foreign exit briefly blinks, flaps, or fails, clients completely lose DNS resolution - even Russian banking, government, and educational websites fail to open.
+- Modern web browsers query DNS for both IPv4 (`A`) and IPv6 (`AAAA`) records in parallel. Since the cascade is IPv4-only, client attempts to connect via IPv6 trigger the Happy Eyeballs fallback algorithm (RFC 8305), causing an initial 2-5 second stall on every new domain ("cold start").
+
+The solution is to run a local caching resolver on AWG0 using system `systemd-resolved` (standard on Ubuntu/Debian) and immediately reject AAAA queries.
+
+Create `/etc/systemd/resolved.conf.d/awg.conf`:
+
+```ini
+[Resolve]
+DNS=77.88.8.8 1.1.1.1
+FallbackDNS=8.8.8.8 77.88.8.1
+DNSStubListener=yes
+DNSStubListenerExtra=172.16.17.1
+RefuseRecordTypes=AAAA
+```
+
+Restart the resolver:
+
+```bash
+systemctl restart systemd-resolved
+```
+
+If UFW is active on AWG0, permit DNS traffic from the client subnet (default `172.16.17.0/24`):
+
+```bash
+ufw allow in on awg0 from 172.16.17.0/24 to 172.16.17.1 port 53 proto udp
+ufw allow in on awg0 from 172.16.17.0/24 to 172.16.17.1 port 53 proto tcp
+```
+
+Set `LOCAL_DNS="172.16.17.1"` at the top of `/root/awg/awg-routing.sh` and apply: `systemctl restart awg-routing`. All client DNS requests are transparently redirected to the gateway: Russian domains resolve with minimum latency via Yandex.DNS (77.88.8.8), results are cached locally, AAAA lookups return immediate denial without timeouts, and any foreign tunnel outage will no longer break domestic internet access.
+
+### 2. Immediate fallback from throttled QUIC (HTTP/3) to TCP TLS
+
+In Russian ISP networks, QUIC (UDP 443) traffic is frequently throttled or silently dropped by censorship middleboxes. When a browser attempts to connect over HTTP/3, it waits several seconds for UDP handshake timeouts before falling back to TCP TLS.
+
+The `awg-routing.sh` script includes:
+
+```bash
+iptables -D FORWARD -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
+iptables -I FORWARD 1 -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
+```
+
+When UDP 443 traffic enters `awg0`, the kernel immediately replies with an ICMP "Port Unreachable" packet. The browser skips the timeout and establishes a standard TCP TLS connection within milliseconds.
+
+This rule must reside at position 1 in the `FORWARD` chain (above the general `iptables -I FORWARD -i awg0 -j ACCEPT` rule inserted by `PostUp` in `awg0.conf` on interface startup). The `-D ... || true` preceding `-I ... 1` ensures that rerunning the script restores rule priority rather than leaving it shadowed under `ACCEPT`. In addition, `PartOf=awg-quick@awg0.service` in `awg-routing.service` ensures automatic re-execution whenever `awg0` restarts.
+
+### 3. Video streaming and hybrid CDNs (Kinescope, etc.)
+
+Many educational platforms, webinars, and LMS systems (such as `lab.karpov.courses`) use hybrid CDNs like Kinescope. The main website and authorization endpoints reside on Russian IPs, while the video chunks (HLS/DASH, DRM) are served from European edge nodes.
+
+Because cascade split routing routes purely by destination IP:
+1. API and web requests go directly via the Russian entrance.
+2. Video segment downloads get routed through the foreign exit `awg1`.
+
+This route divergence causes erratic buffer stalls, session desynchronization, and bitrate drops.
+
+To ensure smooth playback, add the video CDN IP ranges to `EXTRA_RU_NETS` in `/root/awg/awg-routing.sh`:
+
+```bash
+# Kinescope CDN subnets
+EXTRA_RU_NETS="46.102.104.0/24 193.238.45.0/24 193.238.46.0/23 193.238.47.0/24 193.162.139.0/24"
+```
+
+Then reload the routing script:
+
+```bash
+systemctl restart awg-routing
+```
+
+### 4. Linux kernel TCP stack tuning for cascaded tunnels
+
+On the entry server AWG0, transit traffic is processed through double encapsulation. Create `/etc/sysctl.d/99-vpn-optimization.conf` with:
+
+```ini
+# BBR congestion control and Fair Queueing
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+
+# Prevent TCP congestion window collapse after idle periods (crucial for video chunks and web browsing)
+net.ipv4.tcp_slow_start_after_idle = 0
+
+# Protect against Path MTU blackholes during encapsulation (PLPMTUD)
+net.ipv4.tcp_mtu_probing = 1
+
+# TCP Fast Open
+net.ipv4.tcp_fastopen = 3
+
+# Expanded socket buffers for high-speed transit
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.ipv4.tcp_rmem = 4096 87380 16777216
+net.ipv4.tcp_wmem = 4096 65536 16777216
+```
+
+Apply the parameters:
+
+```bash
+sysctl --system
+```
+
+### 5. Preventing route flapping during exit failover
+
+If you implement redundant foreign exits with an automated healthcheck script:
+- Always enforce hysteresis: switch to the backup exit only after 3-5 consecutive probe failures, and switch back to primary only after 3-5 consecutive stable successes.
+- Rapid flapping clears conntrack tables and resets active TCP connections, breaking live video streams and voice calls.
 
 <a id="update"></a>
 ## Updating the list of Russian networks
@@ -686,6 +823,9 @@ Checked on a stand with the 3.1 profile: the exit was reinstalled from scratch (
 <a id="trouble"></a>
 ## Troubleshooting
 
+- **Initial 2-5 second delay when opening websites ("cold start").** Browsers query both IPv4 (A) and IPv6 (AAAA) records. In an IPv4 cascade, IPv6 connection attempts stall until timeout (Happy Eyeballs RFC 8305). Furthermore, attempts to connect via QUIC (UDP 443) are frequently silently dropped by middleboxes. Fix: enable `RefuseRecordTypes=AAAA` in `systemd-resolved` and verify the UDP 443 REJECT rule is active in `awg-routing.sh` (see [Speed optimization and latency tuning](#optimization)).
+- **Video on educational platforms (LMS, karpov.courses, webinars) buffers or freezes.** Many platforms use hybrid CDNs (e.g. Kinescope). Authentication runs on Russian IPs, while video stream HLS segments are served from European edge nodes. The split sends video through the foreign exit, creating delay asymmetry and connection resets. Fix: add CDN subnets to `EXTRA_RU_NETS` (see [Speed optimization and latency tuning](#optimization)).
+- **When the foreign exit goes down or flaps, Russian sites (banking, government services) stop opening.** By default, client DNS resolves via the foreign exit (`awg1`). Set up a local resolver on AWG0 with `systemd-resolved` and specify `LOCAL_DNS` in `awg-routing.sh` (see [Speed optimization and latency tuning](#optimization)).
 - **All sites, including Russian ones, go through the foreign exit.** Check that the list loaded: `ipset list ru | grep "Number of entries"` should be non-zero. If `www.ipdeny.com` is blocked on your provider, the script falls back to the snapshot bundled in the repository (`cascade/ru.zone`) - its output will mention the repository. Zero entries means no source worked: check access to `www.ipdeny.com` and `raw.githubusercontent.com`, then run the script again.
 - **The tunnel to AWG1 does not come up** (`awg show awg1` has no `latest handshake`). Check the `Endpoint` in `awg1.conf`, that the AWG1 port is open, and that the service on AWG1 is running (`systemctl status awg-quick@awg0` on AWG1).
 - **The tunnel to AWG1 works, but foreign sites do not open for the clients or see the AWG0 address.** Most likely the route through `awg1` is gone from table 100. The kernel removes it together with the interface, and only the script puts it back. After `systemctl restart awg-quick@awg1` the `awg-routing` unit runs the script (except in the timer setup with `RemainAfterExit=no`, and except a unit enabled without `--now` that has never been started), but after `systemctl stop` and then `start` of the tunnel, `ip link set awg1 down` and `up` or a manual `awg-quick down` and `up` the route does not come back by itself. A new run of the script brings it back: `systemctl restart awg-routing` (without the unit from [step 5](#step5), `bash /root/awg/awg-routing.sh`), and a rerun is safe. Before that make sure `awg1` is up: in the output of `ip link show awg1` the flags in angle brackets must include `UP`, otherwise the script stops with `Device for nexthop is not up`. If there is no such interface at all, see "The tunnel to AWG1 does not come up". What exactly happened is shown by `ip rule show | grep fwmark` and `ip route show table 100`:
@@ -717,6 +857,7 @@ CLIENT_SUBNET="172.16.17.0/24"
 AWG1_IF="awg1"
 AWG1_ENDPOINT="AWG1_PUBLIC_IP"
 AWG1_SRC=""
+LOCAL_DNS=""
 TABLE_ID=100
 FWMARK="0x1"
 
@@ -726,6 +867,9 @@ systemctl disable --now "awg-quick@$AWG1_IF"
 rm -f /etc/systemd/system/awg-routing.service /etc/systemd/system/awg-routing.timer /etc/cron.d/awg-routing-refresh
 systemctl daemon-reload
 
+iptables -D FORWARD -i awg0 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
+[ -z "$LOCAL_DNS" ] || iptables -t nat -D PREROUTING -i awg0 -s "$CLIENT_SUBNET" -p udp --dport 53 -j DNAT --to-destination "$LOCAL_DNS:53" 2>/dev/null || true
+[ -z "$LOCAL_DNS" ] || iptables -t nat -D PREROUTING -i awg0 -s "$CLIENT_SUBNET" -p tcp --dport 53 -j DNAT --to-destination "$LOCAL_DNS:53" 2>/dev/null || true
 iptables -t mangle -D PREROUTING -i awg0 -s "$CLIENT_SUBNET" -m set --match-set extra_foreign dst -j MARK --set-mark "$FWMARK" 2>/dev/null
 iptables -t mangle -D PREROUTING -i awg0 -s "$CLIENT_SUBNET" -m set --match-set ru dst -j RETURN
 iptables -t mangle -D PREROUTING -i awg0 -s "$CLIENT_SUBNET" -j MARK --set-mark "$FWMARK"
@@ -760,7 +904,7 @@ If you are going to remove the installer itself afterwards (`--uninstall`), do t
 - The scheme works over IPv4: the list of Russian networks holds no IPv6 entries at all. Keep IPv6 disabled on the server (the installer does so by default), otherwise the server's IPv6 traffic would bypass the split. IPv6 on the client device is a separate layer that the installer never touches. Installed with exactly the flags from [step 1](#step1) (full tunnel, no `--allow-ipv6-tunnel`) it goes into the tunnel along with everything else and never leaves outside it, whereas with split routing on the client it would go around, carrying its real address. To check from the device: `curl -6 ifconfig.co` - if your home address comes back, IPv6 is going around the tunnel. Details in [ADVANCED.en.md](ADVANCED.en.md#split-detect-adv).
 - Splitting by destination is visible from outside: a site can compare the connection's address with whatever a script on its page reports and spot the mismatch. That is a property of any split, not a defect of the cascade - see [Troubleshooting](#trouble) and the write-up in [ADVANCED.en.md](ADVANCED.en.md#split-detect-adv).
 - No separate MTU tuning is needed: the double encapsulation fits within the standard size, and large transfers go through without loss (measured on 2.0 servers; for 3.1 with its extra padding this holds by calculation, it has not been measured separately yet).
-- The client's DNS queries go through the foreign exit - this does not affect operation and creates no leak.
+- By default, client DNS queries go through the foreign exit. This is safe, but introduces a single point of failure: if the foreign exit server encounters an issue, Russian websites stop resolving as well. For maximum resilience and performance, configure a local resolver on AWG0 via `LOCAL_DNS` (see [Speed optimization and latency tuning](#optimization)).
 - Reinstalling with `--force` does not break the cascade: its logic lives in `/root/awg/awg-routing.sh` and the `awg-routing` unit, not in `awg0.conf`. Step 7 does restart `awg-quick@awg0` though, and step 4 re-applies the UFW rules, so run `bash /root/awg/awg-routing.sh` once more afterwards (that is why it is idempotent) and check `ip rule`. Any UFW rules you added by hand are worth re-checking at the same time.
 - A `--force` reinstall does not change the protocol generation: that takes `--uninstall` and a new install, and the keys change along with it. If AWG1 is rebuilt that way, issue `ru_host` again ([step 2](#step2)) and replace `awg1.conf` on AWG0 ([step 3](#step3)). If AWG0 is rebuilt, also issue the profiles of all its clients again and go through steps 3-5 once more.
 
