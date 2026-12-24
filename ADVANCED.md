@@ -416,7 +416,7 @@ echo "module amneziawg -p" > /sys/kernel/debug/dynamic_debug/control
     * Пример: `192.168.1.0/24,10.50.0.0/16`
     * `::/0` не дописывается, пока список не покрывает весь публичный IPv4: IPv6 устройства идёт мимо туннеля напрямую.
 
-**Калькулятор AllowedIPs:** [WireGuard AllowedIPs Calculator](https://www.procustodibus.com/blog/2021/03/wireguard-allowedips-calculator/).
+**Калькулятор AllowedIPs:** [WireGuard AllowedIPs Calculator](https://www.procustodibus.com/blog/2021/03/wireguard-allowedips-calculator/) или [калькулятор AllowedIPs WireGuard Manager](https://wg.vpnsmith.com/allowedips) (работает в браузере, IPv4 и IPv6, оставляет подсеть туннеля в туннеле, даже если она попадает в исключённый диапазон, например `10.0.0.0/8`).
 
 <a id="client-ipv6-adv"></a>
 ### IPv6 устройства, `::/0` и локальная сеть
