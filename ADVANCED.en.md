@@ -419,7 +419,7 @@ Defines which traffic the **client** routes through the VPN tunnel.
     * Example: `192.168.1.0/24,10.50.0.0/16`
     * `::/0` is not added as long as the list does not cover all public IPv4: the device's IPv6 goes around the tunnel directly.
 
-**AllowedIPs Calculator:** [WireGuard AllowedIPs Calculator](https://www.procustodibus.com/blog/2021/03/wireguard-allowedips-calculator/).
+**AllowedIPs Calculator:** [WireGuard AllowedIPs Calculator](https://www.procustodibus.com/blog/2021/03/wireguard-allowedips-calculator/), or [WireGuard Manager AllowedIPs calculator](https://wg.vpnsmith.com/allowedips) (runs in the browser, IPv4 and IPv6, keeps the tunnel subnet routed when it falls inside an excluded range such as `10.0.0.0/8`).
 
 <a id="client-ipv6-adv"></a>
 ### Device IPv6, `::/0` and the local network
